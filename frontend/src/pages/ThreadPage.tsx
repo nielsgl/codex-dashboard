@@ -23,6 +23,7 @@ export function ThreadPage() {
 
   const timeline = query.data.timeline
   const tokenUsage = query.data.thread.token_usage
+  const chatBreakdown = query.data.thread.chat_turn_breakdown
   const denominator = tokenUsage?.total_tokens || 1
 
   return (
@@ -77,6 +78,60 @@ export function ThreadPage() {
           </div>
         ) : (
           <p className="state">No rollout token breakdown available for this thread yet.</p>
+        )}
+      </section>
+
+      <section className="panel">
+        <header className="panel-header">
+          <h3>Chat Turn Breakdown</h3>
+          <p>User/assistant message items and unique turn contexts</p>
+        </header>
+        {chatBreakdown ? (
+          <>
+            <div className="token-breakdown-grid">
+              <div className="token-breakdown-row">
+                <span>User Messages</span>
+                <strong>{formatNumber(chatBreakdown.user_messages)}</strong>
+              </div>
+              <div className="token-breakdown-row">
+                <span>Assistant Messages</span>
+                <strong>{formatNumber(chatBreakdown.assistant_messages)}</strong>
+              </div>
+              <div className="token-breakdown-row">
+                <span>Total Chat Turns</span>
+                <strong>{formatNumber(chatBreakdown.total_messages)}</strong>
+              </div>
+              <div className="token-breakdown-row">
+                <span>Turn Context Count (unique turn_id)</span>
+                <strong>{formatNumber(chatBreakdown.turn_context_count)}</strong>
+              </div>
+            </div>
+
+            {chatBreakdown.daily.length ? (
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>User</th>
+                    <th>Assistant</th>
+                    <th>Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {chatBreakdown.daily.map((item) => (
+                    <tr key={item.date}>
+                      <td>{item.date}</td>
+                      <td>{item.user_messages}</td>
+                      <td>{item.assistant_messages}</td>
+                      <td>{item.total_messages}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : null}
+          </>
+        ) : (
+          <p className="state">No rollout chat-turn breakdown available for this thread yet.</p>
         )}
       </section>
 

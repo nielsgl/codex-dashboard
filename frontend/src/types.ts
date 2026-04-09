@@ -67,6 +67,19 @@ export type ThreadDetail = {
       output_tokens: number
       reasoning_output_tokens: number
     } | null
+    chat_turn_breakdown?: {
+      user_messages: number
+      assistant_messages: number
+      total_messages: number
+      turn_context_count: number
+      unique_turn_id_count: number
+      daily: {
+        date: string
+        user_messages: number
+        assistant_messages: number
+        total_messages: number
+      }[]
+    } | null
   }
   timeline: ThreadTimelineItem[]
 }

@@ -9,7 +9,7 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 
 from ..db import ensure_db, get_connection
 from ..config import settings
-from ..ingest.local import read_thread_token_usage_from_rollout
+from ..ingest.local import read_thread_chat_turn_breakdown, read_thread_token_usage_from_rollout
 from ..services.pipeline import pipeline_service
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
@@ -240,6 +240,7 @@ def project_threads(
 def thread_detail(thread_id: str):
     ensure_db()
     token_usage = read_thread_token_usage_from_rollout(settings.codex_home, thread_id)
+    chat_turn_breakdown = read_thread_chat_turn_breakdown(settings.codex_home, thread_id)
     with get_connection() as con:
         meta = con.execute(
             """
@@ -290,6 +291,7 @@ def thread_detail(thread_id: str):
             "archived": bool(meta[10]),
             "cli_version": meta[11],
             "token_usage": token_usage,
+            "chat_turn_breakdown": chat_turn_breakdown,
         },
         "timeline": [
             {
