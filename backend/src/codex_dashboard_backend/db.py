@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+import duckdb
+from contextlib import contextmanager
+from pathlib import Path
+
+from .config import settings
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS dim_project (
+  project_id TEXT PRIMARY KEY,
+  project_name TEXT NOT NULL,
+  cwd_normalized TEXT NOT NULL,
+  owner_label TEXT,
+  first_seen_at TIMESTAMP,
+  last_seen_at TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS dim_thread (
+  thread_id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  title_redacted TEXT,
+  source TEXT,
+  model_provider TEXT,
+  model TEXT,
+  reasoning_effort TEXT,
+  created_at TIMESTAMP,
+  updated_at TIMESTAMP,
+  archived BOOLEAN,
+  cli_version TEXT
+);
+
+CREATE TABLE IF NOT EXISTS fact_thread_usage_daily (
+  date DATE,
+  thread_id TEXT,
+  project_id TEXT,
+  tokens_total DOUBLE,
+  input_tokens DOUBLE,
+  output_tokens DOUBLE,
+  prompt_chars_est DOUBLE,
+  message_events BIGINT,
+  error_events BIGINT,
+  warn_events BIGINT,
+  PRIMARY KEY (date, thread_id)
+);
+
+CREATE TABLE IF NOT EXISTS fact_thread_cost_daily (
+  date DATE,
+  thread_id TEXT,
+  project_id TEXT,
+  estimated_cost_usd DOUBLE,
+  reported_cost_usd DOUBLE,
+  cost_confidence TEXT,
+  pricing_snapshot_id TEXT,
+  PRIMARY KEY (date, thread_id)
+);
+
+CREATE TABLE IF NOT EXISTS fact_project_rollup_daily (
+  date DATE,
+  project_id TEXT,
+  threads_created BIGINT,
+  threads_active BIGINT,
+  tokens_total DOUBLE,
+  estimated_cost_usd DOUBLE,
+  reported_cost_usd DOUBLE,
+  error_rate DOUBLE,
+  PRIMARY KEY (date, project_id)
+);
+
+CREATE TABLE IF NOT EXISTS dim_pricing_snapshot (
+  pricing_snapshot_id TEXT PRIMARY KEY,
+  source_url TEXT,
+  captured_at TIMESTAMP,
+  effective_from DATE,
+  effective_to DATE,
+  raw_snapshot_hash TEXT
+);
+
+CREATE TABLE IF NOT EXISTS fact_model_pricing (
+  pricing_snapshot_id TEXT,
+  model TEXT,
+  input_per_1m DOUBLE,
+  cached_input_per_1m DOUBLE,
+  output_per_1m DOUBLE,
+  notes TEXT,
+  PRIMARY KEY (pricing_snapshot_id, model)
+);
+
+CREATE TABLE IF NOT EXISTS fact_billing_import (
+  import_id TEXT,
+  period_start DATE,
+  period_end DATE,
+  project_id TEXT,
+  thread_id TEXT,
+  amount_usd DOUBLE,
+  source TEXT,
+  imported_at TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS system_runs (
+  run_id TEXT PRIMARY KEY,
+  started_at TIMESTAMP,
+  completed_at TIMESTAMP,
+  status TEXT,
+  detail TEXT
+);
+"""
+
+
+def ensure_db() -> None:
+    settings.app_data_dir.mkdir(parents=True, exist_ok=True)
+    with get_connection() as con:
+        con.execute(SCHEMA_SQL)
+
+
+@contextmanager
+def get_connection(path: Path | None = None):
+    con = duckdb.connect(str(path or settings.duckdb_path))
+    try:
+        yield con
+    finally:
+        con.close()

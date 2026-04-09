@@ -1,0 +1,336 @@
+from __future__ import annotations
+
+import csv
+import io
+import json
+import uuid
+from dataclasses import asdict
+from datetime import datetime, timezone
+from typing import Any
+
+from duckdb import DuckDBPyConnection
+
+from ..db import ensure_db, get_connection
+from ..ingest.local import ThreadRow, load_local_snapshot
+from ..ingest.pricing import fetch_pricing_snapshot
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _upsert_pricing(con: DuckDBPyConnection, pricing_snapshot_id: str, captured_at: datetime, raw_hash: str, prices: list[Any]) -> None:
+    con.execute(
+        """
+        INSERT INTO dim_pricing_snapshot(pricing_snapshot_id, source_url, captured_at, effective_from, effective_to, raw_snapshot_hash)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(pricing_snapshot_id) DO NOTHING
+        """,
+        [pricing_snapshot_id, "https://openai.com/api/pricing/", captured_at, captured_at.date(), None, raw_hash],
+    )
+
+    for p in prices:
+        con.execute(
+            """
+            INSERT INTO fact_model_pricing(pricing_snapshot_id, model, input_per_1m, cached_input_per_1m, output_per_1m, notes)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(pricing_snapshot_id, model) DO UPDATE SET
+              input_per_1m=excluded.input_per_1m,
+              cached_input_per_1m=excluded.cached_input_per_1m,
+              output_per_1m=excluded.output_per_1m,
+              notes=excluded.notes
+            """,
+            [pricing_snapshot_id, p.model, p.input_per_1m, p.cached_input_per_1m, p.output_per_1m, p.notes],
+        )
+
+
+def _upsert_threads(con: DuckDBPyConnection, threads: list[ThreadRow]) -> None:
+    projects: dict[str, tuple[str, str, datetime, datetime]] = {}
+
+    for t in threads:
+        entry = projects.get(t.project_id)
+        if not entry:
+            projects[t.project_id] = (t.project_name, t.cwd_normalized, t.created_at, t.updated_at)
+        else:
+            name, cwd, first_seen, last_seen = entry
+            projects[t.project_id] = (name, cwd, min(first_seen, t.created_at), max(last_seen, t.updated_at))
+
+    for project_id, (project_name, cwd_normalized, first_seen, last_seen) in projects.items():
+        con.execute(
+            """
+            INSERT INTO dim_project(project_id, project_name, cwd_normalized, owner_label, first_seen_at, last_seen_at)
+            VALUES (?, ?, ?, NULL, ?, ?)
+            ON CONFLICT(project_id) DO UPDATE SET
+              project_name=excluded.project_name,
+              cwd_normalized=excluded.cwd_normalized,
+              first_seen_at=LEAST(dim_project.first_seen_at, excluded.first_seen_at),
+              last_seen_at=GREATEST(dim_project.last_seen_at, excluded.last_seen_at)
+            """,
+            [project_id, project_name, cwd_normalized, first_seen, last_seen],
+        )
+
+    for t in threads:
+        con.execute(
+            """
+            INSERT INTO dim_thread(thread_id, project_id, title_redacted, source, model_provider, model, reasoning_effort, created_at, updated_at, archived, cli_version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(thread_id) DO UPDATE SET
+              project_id=excluded.project_id,
+              title_redacted=excluded.title_redacted,
+              source=excluded.source,
+              model_provider=excluded.model_provider,
+              model=excluded.model,
+              reasoning_effort=excluded.reasoning_effort,
+              created_at=excluded.created_at,
+              updated_at=excluded.updated_at,
+              archived=excluded.archived,
+              cli_version=excluded.cli_version
+            """,
+            [
+                t.thread_id,
+                t.project_id,
+                t.title_redacted,
+                t.source,
+                t.model_provider,
+                t.model,
+                t.reasoning_effort,
+                t.created_at,
+                t.updated_at,
+                t.archived,
+                t.cli_version,
+            ],
+        )
+
+
+def _load_prices(con: DuckDBPyConnection, pricing_snapshot_id: str) -> dict[str, tuple[float, float, float]]:
+    rows = con.execute(
+        """
+        SELECT model, COALESCE(input_per_1m, 0), COALESCE(cached_input_per_1m, 0), COALESCE(output_per_1m, 0)
+        FROM fact_model_pricing
+        WHERE pricing_snapshot_id = ?
+        """,
+        [pricing_snapshot_id],
+    ).fetchall()
+    return {row[0]: (float(row[1]), float(row[2]), float(row[3])) for row in rows}
+
+
+def _build_usage_and_cost(
+    con: DuckDBPyConnection,
+    threads: list[ThreadRow],
+    log_daily: dict[tuple[str, str], dict],
+    prompt_chars_daily: dict[str, int],
+    pricing_snapshot_id: str,
+    token_usage_by_thread: dict[str, dict[str, int]] | None = None,
+) -> None:
+    prices = _load_prices(con, pricing_snapshot_id)
+
+    for t in threads:
+        usage_date = t.updated_at.date().isoformat()
+        log = log_daily.get((usage_date, t.thread_id), {"message_events": 0, "error_events": 0, "warn_events": 0})
+
+        usage = token_usage_by_thread.get(t.thread_id) if token_usage_by_thread else None
+
+        model_key = (t.model or "").lower()
+        input_rate, cached_rate, output_rate = prices.get(model_key, (2.5, 0.25, 15.0))
+
+        if usage:
+            total_input_tokens = float(usage.get("input_tokens", 0))
+            cached_input_tokens = float(usage.get("cached_input_tokens", 0))
+            output_tokens = float(usage.get("output_tokens", 0))
+            # Bill non-cached input and cached input separately.
+            non_cached_input_tokens = max(total_input_tokens - cached_input_tokens, 0.0)
+
+            estimated_cost = (
+                (non_cached_input_tokens / 1_000_000.0 * input_rate)
+                + (cached_input_tokens / 1_000_000.0 * cached_rate)
+                + (output_tokens / 1_000_000.0 * output_rate)
+            )
+            usage_input_tokens = total_input_tokens
+            usage_output_tokens = output_tokens
+        else:
+            # deterministic fallback split when only total tokens are available
+            usage_input_tokens = t.tokens_used * 0.65
+            usage_output_tokens = t.tokens_used * 0.35
+            estimated_cost = (usage_input_tokens / 1_000_000.0 * input_rate) + (usage_output_tokens / 1_000_000.0 * output_rate)
+
+        con.execute(
+            """
+            INSERT INTO fact_thread_usage_daily(date, thread_id, project_id, tokens_total, input_tokens, output_tokens, prompt_chars_est, message_events, error_events, warn_events)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(date, thread_id) DO UPDATE SET
+              project_id=excluded.project_id,
+              tokens_total=excluded.tokens_total,
+              input_tokens=excluded.input_tokens,
+              output_tokens=excluded.output_tokens,
+              prompt_chars_est=excluded.prompt_chars_est,
+              message_events=excluded.message_events,
+              error_events=excluded.error_events,
+              warn_events=excluded.warn_events
+            """,
+            [
+                usage_date,
+                t.thread_id,
+                t.project_id,
+                t.tokens_used,
+                usage_input_tokens,
+                usage_output_tokens,
+                float(prompt_chars_daily.get(usage_date, 0)),
+                log["message_events"],
+                log["error_events"],
+                log["warn_events"],
+            ],
+        )
+
+        con.execute(
+            """
+            INSERT INTO fact_thread_cost_daily(date, thread_id, project_id, estimated_cost_usd, reported_cost_usd, cost_confidence, pricing_snapshot_id)
+            VALUES (?, ?, ?, ?, NULL, 'estimated', ?)
+            ON CONFLICT(date, thread_id) DO UPDATE SET
+              project_id=excluded.project_id,
+              estimated_cost_usd=excluded.estimated_cost_usd,
+              cost_confidence=excluded.cost_confidence,
+              pricing_snapshot_id=excluded.pricing_snapshot_id
+            """,
+            [usage_date, t.thread_id, t.project_id, estimated_cost, pricing_snapshot_id],
+        )
+
+    con.execute(
+        """
+        CREATE TEMP TABLE tmp_rollup AS
+        SELECT
+          u.date AS date,
+          u.project_id AS project_id,
+          SUM(CASE WHEN date_trunc('day', t.created_at) = u.date THEN 1 ELSE 0 END) AS threads_created,
+          COUNT(DISTINCT u.thread_id) AS threads_active,
+          SUM(u.tokens_total) AS tokens_total,
+          SUM(c.estimated_cost_usd) AS estimated_cost_usd,
+          SUM(COALESCE(c.reported_cost_usd, 0)) AS reported_cost_usd,
+          CASE WHEN SUM(u.message_events) = 0 THEN 0
+               ELSE CAST(SUM(u.error_events) AS DOUBLE) / CAST(SUM(u.message_events) AS DOUBLE)
+          END AS error_rate
+        FROM fact_thread_usage_daily u
+        JOIN dim_thread t ON t.thread_id = u.thread_id
+        LEFT JOIN fact_thread_cost_daily c ON c.thread_id = u.thread_id AND c.date = u.date
+        GROUP BY 1, 2
+        """
+    )
+
+    con.execute(
+        """
+        INSERT INTO fact_project_rollup_daily(date, project_id, threads_created, threads_active, tokens_total, estimated_cost_usd, reported_cost_usd, error_rate)
+        SELECT date, project_id, threads_created, threads_active, tokens_total, estimated_cost_usd, reported_cost_usd, error_rate
+        FROM tmp_rollup
+        ON CONFLICT(date, project_id) DO UPDATE SET
+          threads_created=excluded.threads_created,
+          threads_active=excluded.threads_active,
+          tokens_total=excluded.tokens_total,
+          estimated_cost_usd=excluded.estimated_cost_usd,
+          reported_cost_usd=excluded.reported_cost_usd,
+          error_rate=excluded.error_rate
+        """
+    )
+
+
+class PipelineService:
+    def run_refresh(self) -> str:
+        ensure_db()
+        run_id = f"run-{uuid.uuid4()}"
+        started_at = _now()
+
+        with get_connection() as con:
+            con.execute(
+                "INSERT INTO system_runs(run_id, started_at, completed_at, status, detail) VALUES (?, ?, NULL, 'running', '')",
+                [run_id, started_at],
+            )
+
+        try:
+            snapshot_id, captured_at, raw_hash, prices = fetch_pricing_snapshot()
+            local = load_local_snapshot()
+
+            with get_connection() as con:
+                _upsert_pricing(con, snapshot_id, captured_at, raw_hash, prices)
+                _upsert_threads(con, local["threads"])
+                _build_usage_and_cost(
+                    con,
+                    local["threads"],
+                    local["log_daily"],
+                    local["prompt_chars_daily"],
+                    snapshot_id,
+                    local.get("token_usage_by_thread"),
+                )
+                con.execute(
+                    "UPDATE system_runs SET completed_at=?, status='success', detail=? WHERE run_id=?",
+                    [_now(), json.dumps({"pricing_snapshot_id": snapshot_id}), run_id],
+                )
+        except Exception as exc:
+            with get_connection() as con:
+                con.execute(
+                    "UPDATE system_runs SET completed_at=?, status='failed', detail=? WHERE run_id=?",
+                    [_now(), str(exc), run_id],
+                )
+            raise
+
+        return run_id
+
+    def import_billing_csv(self, raw_bytes: bytes, source: str = "openai_billing_export") -> str:
+        ensure_db()
+        import_id = f"import-{uuid.uuid4()}"
+        now = _now()
+        text = raw_bytes.decode("utf-8")
+        reader = csv.DictReader(io.StringIO(text))
+
+        with get_connection() as con:
+            for row in reader:
+                con.execute(
+                    """
+                    INSERT INTO fact_billing_import(import_id, period_start, period_end, project_id, thread_id, amount_usd, source, imported_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        import_id,
+                        row.get("period_start"),
+                        row.get("period_end"),
+                        row.get("project_id") or None,
+                        row.get("thread_id") or None,
+                        float(row.get("amount_usd") or 0),
+                        row.get("source") or source,
+                        now,
+                    ],
+                )
+
+            # reconcile by project/day when thread-level is missing
+            con.execute(
+                """
+                UPDATE fact_thread_cost_daily c
+                SET reported_cost_usd = sub.amount_share,
+                    cost_confidence = CASE WHEN sub.thread_level = 1 THEN 'reported' ELSE 'reconciled' END
+                FROM (
+                  SELECT
+                    u.date,
+                    u.thread_id,
+                    COALESCE(
+                      SUM(CASE WHEN b.thread_id = u.thread_id THEN b.amount_usd ELSE 0 END),
+                      0
+                    ) +
+                    CASE
+                      WHEN SUM(CASE WHEN b.thread_id IS NULL THEN b.amount_usd ELSE 0 END) > 0 THEN
+                        SUM(CASE WHEN b.thread_id IS NULL THEN b.amount_usd ELSE 0 END)
+                        / NULLIF(COUNT(*) OVER (PARTITION BY u.date, u.project_id), 0)
+                      ELSE 0
+                    END AS amount_share,
+                    CASE WHEN SUM(CASE WHEN b.thread_id = u.thread_id THEN b.amount_usd ELSE 0 END) > 0 THEN 1 ELSE 0 END AS thread_level
+                  FROM fact_thread_usage_daily u
+                  LEFT JOIN fact_billing_import b
+                    ON b.period_start <= u.date
+                   AND b.period_end >= u.date
+                   AND (b.project_id IS NULL OR b.project_id = u.project_id)
+                  GROUP BY u.date, u.thread_id, u.project_id
+                ) sub
+                WHERE c.date = sub.date AND c.thread_id = sub.thread_id
+                """
+            )
+
+        return import_id
+
+
+pipeline_service = PipelineService()

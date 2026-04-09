@@ -1,0 +1,375 @@
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Dict, Iterable, List
+
+from ..config import settings
+from ..services.normalize import normalize_cwd, project_id_from_cwd, project_name_from_cwd
+
+
+@dataclass
+class ThreadRow:
+    thread_id: str
+    project_id: str
+    project_name: str
+    cwd_normalized: str
+    title_redacted: str
+    source: str | None
+    model_provider: str | None
+    model: str | None
+    reasoning_effort: str | None
+    created_at: datetime
+    updated_at: datetime
+    archived: bool
+    cli_version: str | None
+    tokens_used: float
+
+
+def _epoch_to_dt(epoch: int | None) -> datetime:
+    if epoch is None:
+        return datetime.fromtimestamp(0, tz=timezone.utc)
+    return datetime.fromtimestamp(epoch, tz=timezone.utc)
+
+
+def _parse_dt(value: object) -> datetime:
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(int(value), tz=timezone.utc)
+    if isinstance(value, str):
+        iso = value.strip()
+        if not iso:
+            return datetime.fromtimestamp(0, tz=timezone.utc)
+        if iso.endswith("Z"):
+            iso = iso[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(iso)
+        except ValueError:
+            return datetime.fromtimestamp(0, tz=timezone.utc)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    return datetime.fromtimestamp(0, tz=timezone.utc)
+
+
+def _read_state_threads(path: Path) -> List[ThreadRow]:
+    con = sqlite3.connect(str(path))
+    con.row_factory = sqlite3.Row
+    rows = con.execute(
+        """
+        SELECT id, cwd, title, source, model_provider, model, reasoning_effort,
+               created_at, updated_at, archived, cli_version, tokens_used
+        FROM threads
+        """
+    ).fetchall()
+    con.close()
+
+    result: List[ThreadRow] = []
+    for row in rows:
+        normalized = normalize_cwd(row["cwd"])
+        result.append(
+            ThreadRow(
+                thread_id=row["id"],
+                project_id=project_id_from_cwd(normalized),
+                project_name=project_name_from_cwd(normalized),
+                cwd_normalized=normalized,
+                title_redacted=(row["title"] or "")[:80],
+                source=row["source"],
+                model_provider=row["model_provider"],
+                model=row["model"],
+                reasoning_effort=row["reasoning_effort"],
+                created_at=_epoch_to_dt(row["created_at"]),
+                updated_at=_epoch_to_dt(row["updated_at"]),
+                archived=bool(row["archived"]),
+                cli_version=row["cli_version"],
+                tokens_used=float(row["tokens_used"] or 0),
+            )
+        )
+    return result
+
+
+def _session_day(path: Path, sessions_root: Path) -> datetime.date | None:
+    try:
+        rel = path.relative_to(sessions_root)
+    except ValueError:
+        return None
+
+    if len(rel.parts) < 4:
+        return None
+
+    try:
+        year = int(rel.parts[0])
+        month = int(rel.parts[1])
+        day = int(rel.parts[2])
+        return datetime(year, month, day, tzinfo=timezone.utc).date()
+    except ValueError:
+        return None
+
+
+def _read_session_rollout_threads(codex_home: Path, known_thread_ids: Iterable[str], max_age_days: int = 7) -> List[ThreadRow]:
+    sessions_root = codex_home / "sessions"
+    if not sessions_root.exists():
+        return []
+
+    known = set(known_thread_ids)
+    seen: set[str] = set()
+    cutoff = datetime.now(timezone.utc).date() - timedelta(days=max_age_days)
+    threads: List[ThreadRow] = []
+
+    for rollout_path in sorted(sessions_root.rglob("*.jsonl"), reverse=True):
+        day = _session_day(rollout_path, sessions_root)
+        if day and day < cutoff:
+            continue
+
+        try:
+            with rollout_path.open("r", encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+
+                    if obj.get("type") != "session_meta":
+                        continue
+
+                    payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+                    thread_id = payload.get("id")
+                    if not isinstance(thread_id, str):
+                        continue
+                    if thread_id in known or thread_id in seen:
+                        continue
+
+                    created = _parse_dt(payload.get("timestamp") or obj.get("timestamp"))
+                    cwd_raw = payload.get("cwd") if isinstance(payload.get("cwd"), str) else None
+                    normalized = normalize_cwd(cwd_raw)
+                    title = payload.get("thread_name") if isinstance(payload.get("thread_name"), str) else ""
+
+                    threads.append(
+                        ThreadRow(
+                            thread_id=thread_id,
+                            project_id=project_id_from_cwd(normalized),
+                            project_name=project_name_from_cwd(normalized),
+                            cwd_normalized=normalized,
+                            title_redacted=title[:80],
+                            source=payload.get("source") if isinstance(payload.get("source"), str) else None,
+                            model_provider=payload.get("model_provider") if isinstance(payload.get("model_provider"), str) else None,
+                            model=None,
+                            reasoning_effort=None,
+                            created_at=created,
+                            updated_at=created,
+                            archived=False,
+                            cli_version=payload.get("cli_version") if isinstance(payload.get("cli_version"), str) else None,
+                            tokens_used=0,
+                        )
+                    )
+                    seen.add(thread_id)
+        except OSError:
+            continue
+
+    return threads
+
+
+def _read_logs_daily(path: Path) -> Dict[tuple[str, str], dict]:
+    if not path.exists():
+        return {}
+
+    con = sqlite3.connect(str(path))
+    con.row_factory = sqlite3.Row
+    table_exists = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='logs' LIMIT 1").fetchone()
+    if not table_exists:
+        con.close()
+        return {}
+
+    columns = {
+        row[1]
+        for row in con.execute("PRAGMA table_info(logs)").fetchall()
+    }
+    required = {"ts", "thread_id", "level"}
+    if not required.issubset(columns):
+        con.close()
+        return {}
+
+    rows = con.execute(
+        """
+        SELECT date(ts, 'unixepoch') AS d,
+               thread_id,
+               count(*) AS message_events,
+               sum(CASE WHEN level='ERROR' THEN 1 ELSE 0 END) AS error_events,
+               sum(CASE WHEN level='WARN' THEN 1 ELSE 0 END) AS warn_events
+        FROM logs
+        WHERE thread_id IS NOT NULL
+        GROUP BY d, thread_id
+        """
+    ).fetchall()
+    con.close()
+
+    out: Dict[tuple[str, str], dict] = {}
+    for row in rows:
+        out[(row["d"], row["thread_id"])] = {
+            "message_events": int(row["message_events"] or 0),
+            "error_events": int(row["error_events"] or 0),
+            "warn_events": int(row["warn_events"] or 0),
+        }
+    return out
+
+
+def _read_history_daily(path: Path) -> Dict[str, int]:
+    if not path.exists():
+        return {}
+
+    counts: Dict[str, int] = {}
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            ts = obj.get("ts")
+            if ts is None:
+                continue
+            day = datetime.fromtimestamp(int(ts), tz=timezone.utc).date().isoformat()
+            counts[day] = counts.get(day, 0) + len(obj.get("text", ""))
+    return counts
+
+
+def _to_int(value: object, default: int = 0) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _normalize_token_usage(payload: object) -> dict[str, int] | None:
+    if not isinstance(payload, dict):
+        return None
+
+    input_tokens = _to_int(payload.get("input_tokens"))
+    cached_input_tokens = _to_int(payload.get("cached_input_tokens"))
+    output_tokens = _to_int(payload.get("output_tokens"))
+    reasoning_output_tokens = _to_int(payload.get("reasoning_output_tokens"))
+    total_tokens = _to_int(payload.get("total_tokens"), input_tokens + output_tokens)
+
+    return {
+        "total_tokens": total_tokens,
+        "input_tokens": input_tokens,
+        "cached_input_tokens": cached_input_tokens,
+        "output_tokens": output_tokens,
+        "reasoning_output_tokens": reasoning_output_tokens,
+    }
+
+
+THREAD_ID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.IGNORECASE)
+
+
+def _thread_id_from_rollout_path(path: Path) -> str | None:
+    matches = THREAD_ID_RE.findall(path.name)
+    if not matches:
+        return None
+    return matches[-1]
+
+
+def read_rollout_token_usage_map(
+    codex_home: Path,
+    thread_ids: Iterable[str] | None = None,
+    max_age_days: int = 30,
+) -> dict[str, dict[str, int]]:
+    sessions_root = codex_home / "sessions"
+    if not sessions_root.exists():
+        return {}
+
+    thread_filter = set(thread_ids) if thread_ids is not None else None
+    if thread_filter is not None and not thread_filter:
+        return {}
+
+    cutoff = datetime.now(timezone.utc).date() - timedelta(days=max_age_days)
+    usage_by_thread: dict[str, dict[str, int]] = {}
+
+    for rollout_path in sorted(sessions_root.rglob("*.jsonl"), reverse=True):
+        day = _session_day(rollout_path, sessions_root)
+        if day and day < cutoff:
+            continue
+
+        file_thread_id = _thread_id_from_rollout_path(rollout_path)
+        file_latest_usage: dict[str, int] | None = None
+
+        try:
+            with rollout_path.open("r", encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+
+                    if obj.get("type") == "session_meta":
+                        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                        candidate = payload.get("id") if payload else None
+                        if isinstance(candidate, str):
+                            file_thread_id = candidate
+                        continue
+
+                    if obj.get("type") != "event_msg":
+                        continue
+
+                    event_payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                    if not event_payload or event_payload.get("type") != "token_count":
+                        continue
+
+                    info = event_payload.get("info") if isinstance(event_payload.get("info"), dict) else None
+                    if not info:
+                        continue
+
+                    usage_payload = info.get("total_token_usage") or info.get("last_token_usage")
+                    parsed = _normalize_token_usage(usage_payload)
+                    if parsed is not None:
+                        file_latest_usage = parsed
+        except OSError:
+            continue
+
+        if not file_thread_id or not file_latest_usage:
+            continue
+
+        if thread_filter is not None and file_thread_id not in thread_filter:
+            continue
+
+        if file_thread_id not in usage_by_thread:
+            usage_by_thread[file_thread_id] = file_latest_usage
+
+        if thread_filter is not None and len(usage_by_thread) >= len(thread_filter):
+            break
+
+    return usage_by_thread
+
+
+def read_thread_token_usage_from_rollout(codex_home: Path, thread_id: str) -> dict[str, int] | None:
+    if not thread_id:
+        return None
+    return read_rollout_token_usage_map(codex_home, [thread_id]).get(thread_id)
+
+
+def load_local_snapshot() -> dict:
+    codex_home = settings.codex_home
+    state_db = codex_home / "state_5.sqlite"
+    logs_db = codex_home / "logs_1.sqlite"
+
+    threads = _read_state_threads(state_db)
+    fallback_threads = _read_session_rollout_threads(codex_home, {thread.thread_id for thread in threads})
+    threads.extend(fallback_threads)
+    token_usage_by_thread = read_rollout_token_usage_map(codex_home, {thread.thread_id for thread in threads})
+    log_daily = _read_logs_daily(logs_db)
+    prompt_chars_daily = _read_history_daily(codex_home / "history.jsonl")
+
+    return {
+        "threads": threads,
+        "token_usage_by_thread": token_usage_by_thread,
+        "log_daily": log_daily,
+        "prompt_chars_daily": prompt_chars_daily,
+    }

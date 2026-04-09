@@ -1,0 +1,387 @@
+from __future__ import annotations
+
+import json
+from datetime import date
+from typing import Literal
+from typing import Optional
+
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+
+from ..db import ensure_db, get_connection
+from ..config import settings
+from ..ingest.local import read_thread_token_usage_from_rollout
+from ..services.pipeline import pipeline_service
+
+router = APIRouter(prefix="/api", tags=["dashboard"])
+
+
+@router.get("/health")
+def health() -> dict:
+    ensure_db()
+    with get_connection() as con:
+        latest = con.execute(
+            "SELECT run_id, completed_at, status FROM system_runs ORDER BY started_at DESC LIMIT 1"
+        ).fetchone()
+        has_schema = con.execute("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='main'").fetchone()[0]
+
+    return {
+        "status": "ok",
+        "schema_tables": int(has_schema),
+        "last_run": {
+            "run_id": latest[0],
+            "completed_at": str(latest[1]) if latest else None,
+            "status": latest[2] if latest else None,
+        }
+        if latest
+        else None,
+    }
+
+
+@router.post("/refresh")
+def refresh() -> dict:
+    run_id = pipeline_service.run_refresh()
+    return {"run_id": run_id, "status": "success"}
+
+
+@router.get("/kpis")
+def kpis(
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+    project: Optional[str] = None,
+) -> dict:
+    ensure_db()
+    filters = ["1=1"]
+    params: list = []
+
+    if from_date:
+        filters.append("date >= ?")
+        params.append(from_date)
+    if to_date:
+        filters.append("date <= ?")
+        params.append(to_date)
+    if project:
+        filters.append("project_id = ?")
+        params.append(project)
+
+    where = " AND ".join(filters)
+
+    with get_connection() as con:
+        row = con.execute(
+            f"""
+            SELECT
+              COUNT(DISTINCT thread_id) AS total_threads,
+              SUM(tokens_total) AS total_tokens,
+              SUM(estimated_cost_usd) AS estimated_cost,
+              SUM(COALESCE(reported_cost_usd, 0)) AS reported_cost,
+              SUM(COALESCE(reported_cost_usd, estimated_cost_usd)) AS reconciled_cost
+            FROM fact_thread_cost_daily c
+            JOIN fact_thread_usage_daily u USING(date, thread_id, project_id)
+            WHERE {where}
+            """,
+            params,
+        ).fetchone()
+
+    return {
+        "total_threads": int(row[0] or 0),
+        "total_tokens": float(row[1] or 0),
+        "estimated_cost_usd": float(row[2] or 0),
+        "reported_cost_usd": float(row[3] or 0),
+        "reconciled_cost_usd": float(row[4] or 0),
+    }
+
+
+@router.get("/timeseries")
+def timeseries(
+    metric: Literal["tokens", "estimated_cost", "reported_cost", "error_rate"] = "tokens",
+    grain: Literal["day", "week", "month"] = "day",
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+    project: Optional[str] = None,
+) -> dict:
+    ensure_db()
+    metric_sql = {
+        "tokens": "SUM(tokens_total)",
+        "estimated_cost": "SUM(estimated_cost_usd)",
+        "reported_cost": "SUM(reported_cost_usd)",
+        "error_rate": "AVG(error_rate)",
+    }[metric]
+
+    bucket = {"day": "date", "week": "date_trunc('week', date)", "month": "date_trunc('month', date)"}[grain]
+
+    filters = ["1=1"]
+    params: list = []
+    if from_date:
+        filters.append("date >= ?")
+        params.append(from_date)
+    if to_date:
+        filters.append("date <= ?")
+        params.append(to_date)
+    if project:
+        filters.append("project_id = ?")
+        params.append(project)
+
+    with get_connection() as con:
+        rows = con.execute(
+            f"""
+            SELECT {bucket} AS bucket, {metric_sql} AS value
+            FROM fact_project_rollup_daily
+            WHERE {' AND '.join(filters)}
+            GROUP BY 1
+            ORDER BY 1
+            """,
+            params,
+        ).fetchall()
+
+    return {
+        "metric": metric,
+        "grain": grain,
+        "points": [{"bucket": str(r[0]), "value": float(r[1] or 0)} for r in rows],
+    }
+
+
+@router.get("/projects")
+def projects() -> dict:
+    ensure_db()
+    with get_connection() as con:
+        rows = con.execute(
+            """
+            SELECT p.project_id, p.project_name, p.cwd_normalized,
+                   COALESCE(SUM(r.tokens_total), 0) AS tokens_total,
+                   COALESCE(SUM(r.estimated_cost_usd), 0) AS estimated_cost,
+                   COALESCE(SUM(r.reported_cost_usd), 0) AS reported_cost,
+                   COALESCE(SUM(r.threads_active), 0) AS threads_active,
+                   COALESCE(AVG(r.error_rate), 0) AS error_rate
+            FROM dim_project p
+            LEFT JOIN fact_project_rollup_daily r ON r.project_id = p.project_id
+            GROUP BY 1,2,3
+            ORDER BY estimated_cost DESC
+            """
+        ).fetchall()
+
+    items = [
+        {
+            "project_id": r[0],
+            "project_name": r[1],
+            "cwd_normalized": r[2],
+            "tokens_total": float(r[3] or 0),
+            "estimated_cost_usd": float(r[4] or 0),
+            "reported_cost_usd": float(r[5] or 0),
+            "threads_active": int(r[6] or 0),
+            "error_rate": float(r[7] or 0),
+        }
+        for r in rows
+    ]
+    return {"items": items}
+
+
+@router.get("/projects/{project_id}/threads")
+def project_threads(
+    project_id: str,
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+    sort: Literal["cost", "tokens", "updated"] = "cost",
+):
+    ensure_db()
+
+    order = {"cost": "cost DESC", "tokens": "tokens DESC", "updated": "updated_at DESC"}[sort]
+
+    filters = ["t.project_id = ?"]
+    params: list = [project_id]
+    if from_date:
+        filters.append("u.date >= ?")
+        params.append(from_date)
+    if to_date:
+        filters.append("u.date <= ?")
+        params.append(to_date)
+
+    with get_connection() as con:
+        rows = con.execute(
+            f"""
+            SELECT t.thread_id, t.title_redacted, t.updated_at,
+                   SUM(u.tokens_total) AS tokens,
+                   SUM(c.estimated_cost_usd) AS cost,
+                   MAX(c.cost_confidence) AS cost_confidence,
+                   MAX(t.model) AS model
+            FROM dim_thread t
+            LEFT JOIN fact_thread_usage_daily u ON u.thread_id = t.thread_id
+            LEFT JOIN fact_thread_cost_daily c ON c.thread_id = t.thread_id AND c.date = u.date
+            WHERE {' AND '.join(filters)}
+            GROUP BY 1,2,3
+            ORDER BY {order}
+            """,
+            params,
+        ).fetchall()
+
+    return {
+        "items": [
+            {
+                "thread_id": r[0],
+                "title_redacted": r[1],
+                "updated_at": str(r[2]),
+                "tokens_total": float(r[3] or 0),
+                "cost_usd": float(r[4] or 0),
+                "cost_confidence": r[5] or "estimated",
+                "model": r[6],
+            }
+            for r in rows
+        ]
+    }
+
+
+@router.get("/threads/{thread_id}")
+def thread_detail(thread_id: str):
+    ensure_db()
+    token_usage = read_thread_token_usage_from_rollout(settings.codex_home, thread_id)
+    with get_connection() as con:
+        meta = con.execute(
+            """
+            SELECT t.thread_id, t.project_id, p.project_name, t.title_redacted, t.source, t.model_provider, t.model, t.reasoning_effort,
+                   t.created_at, t.updated_at, t.archived, t.cli_version
+            FROM dim_thread t
+            LEFT JOIN dim_project p ON p.project_id = t.project_id
+            WHERE thread_id = ?
+            """,
+            [thread_id],
+        ).fetchone()
+
+        if not meta:
+            raise HTTPException(status_code=404, detail="Thread not found")
+
+        ts = con.execute(
+            """
+            SELECT u.date,
+                   u.tokens_total,
+                   u.message_events,
+                   u.error_events,
+                   u.warn_events,
+                   c.estimated_cost_usd,
+                   c.reported_cost_usd,
+                   c.cost_confidence,
+                   c.pricing_snapshot_id
+            FROM fact_thread_usage_daily u
+            LEFT JOIN fact_thread_cost_daily c ON c.thread_id = u.thread_id AND c.date = u.date
+            WHERE u.thread_id = ?
+            ORDER BY u.date
+            """,
+            [thread_id],
+        ).fetchall()
+
+    return {
+        "thread": {
+            "thread_id": meta[0],
+            "project_id": meta[1],
+            "project_name": meta[2],
+            "title_redacted": meta[3],
+            "source": meta[4],
+            "model_provider": meta[5],
+            "model": meta[6],
+            "reasoning_effort": meta[7],
+            "created_at": str(meta[8]),
+            "updated_at": str(meta[9]),
+            "archived": bool(meta[10]),
+            "cli_version": meta[11],
+            "token_usage": token_usage,
+        },
+        "timeline": [
+            {
+                "date": str(r[0]),
+                "tokens_total": float(r[1] or 0),
+                "message_events": int(r[2] or 0),
+                "error_events": int(r[3] or 0),
+                "warn_events": int(r[4] or 0),
+                "estimated_cost_usd": float(r[5] or 0),
+                "reported_cost_usd": float(r[6] or 0),
+                "cost_confidence": r[7] or "estimated",
+                "pricing_snapshot_id": r[8],
+            }
+            for r in ts
+        ],
+    }
+
+
+@router.get("/models/mix")
+def model_mix(
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+    project: Optional[str] = None,
+):
+    ensure_db()
+    filters = ["1=1"]
+    params: list = []
+    if from_date:
+        filters.append("u.date >= ?")
+        params.append(from_date)
+    if to_date:
+        filters.append("u.date <= ?")
+        params.append(to_date)
+    if project:
+        filters.append("t.project_id = ?")
+        params.append(project)
+
+    with get_connection() as con:
+        rows = con.execute(
+            f"""
+            SELECT t.model_provider, t.model, t.reasoning_effort,
+                   SUM(u.tokens_total) AS tokens_total,
+                   SUM(c.estimated_cost_usd) AS estimated_cost
+            FROM dim_thread t
+            JOIN fact_thread_usage_daily u ON u.thread_id = t.thread_id
+            LEFT JOIN fact_thread_cost_daily c ON c.thread_id = t.thread_id AND c.date = u.date
+            WHERE {' AND '.join(filters)}
+            GROUP BY 1,2,3
+            ORDER BY estimated_cost DESC
+            """,
+            params,
+        ).fetchall()
+
+    return {
+        "items": [
+            {
+                "model_provider": r[0],
+                "model": r[1],
+                "reasoning_effort": r[2],
+                "tokens_total": float(r[3] or 0),
+                "estimated_cost_usd": float(r[4] or 0),
+            }
+            for r in rows
+        ]
+    }
+
+
+@router.post("/billing/import")
+async def billing_import(file: UploadFile = File(...), source: str = "openai_billing_export"):
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Missing file")
+    data = await file.read()
+    import_id = pipeline_service.import_billing_csv(data, source=source)
+    return {"import_id": import_id, "status": "success"}
+
+
+@router.get("/pricing/snapshots")
+def pricing_snapshots():
+    ensure_db()
+    with get_connection() as con:
+        rows = con.execute(
+            """
+            SELECT pricing_snapshot_id, source_url, captured_at, effective_from, effective_to, raw_snapshot_hash
+            FROM dim_pricing_snapshot
+            ORDER BY captured_at DESC
+            """
+        ).fetchall()
+
+        active = rows[0][0] if rows else None
+
+    return {
+        "active_snapshot_id": active,
+        "items": [
+            {
+                "pricing_snapshot_id": r[0],
+                "source_url": r[1],
+                "captured_at": str(r[2]),
+                "effective_from": str(r[3]) if r[3] else None,
+                "effective_to": str(r[4]) if r[4] else None,
+                "raw_snapshot_hash": r[5],
+            }
+            for r in rows
+        ],
+    }
