@@ -260,6 +260,38 @@ def _estimate_cost_for_tokens(
     return estimated_cost, usage_input_tokens, usage_output_tokens
 
 
+def _resolve_model_rates(
+    con: DuckDBPyConnection,
+    prices_for_snapshot: dict[str, tuple[float, float, float]],
+    model_key: str,
+    latest_model_rate_cache: dict[str, tuple[float, float, float]],
+) -> tuple[float, float, float]:
+    if model_key and model_key in prices_for_snapshot:
+        return prices_for_snapshot[model_key]
+
+    if model_key and model_key in latest_model_rate_cache:
+        return latest_model_rate_cache[model_key]
+
+    if model_key:
+        row = con.execute(
+            """
+            SELECT COALESCE(m.input_per_1m, 0), COALESCE(m.cached_input_per_1m, 0), COALESCE(m.output_per_1m, 0)
+            FROM fact_model_pricing m
+            JOIN dim_pricing_snapshot s ON s.pricing_snapshot_id = m.pricing_snapshot_id
+            WHERE lower(m.model) = ?
+            ORDER BY s.captured_at DESC
+            LIMIT 1
+            """,
+            [model_key],
+        ).fetchone()
+        if row:
+            rates = (float(row[0]), float(row[1]), float(row[2]))
+            latest_model_rate_cache[model_key] = rates
+            return rates
+
+    return (2.5, 0.25, 15.0)
+
+
 def _rebuild_project_rollups(con: DuckDBPyConnection) -> None:
     con.execute("DROP TABLE IF EXISTS tmp_rollup")
     con.execute(
@@ -311,16 +343,23 @@ def _build_usage_and_cost(
     prompt_chars_daily: dict[str, int],
     pricing_snapshot_id: str,
     token_usage_by_thread: dict[str, dict[str, int]] | None = None,
+    token_usage_daily_by_thread: dict[tuple[str, str], dict[str, int]] | None = None,
+    has_logs_source: bool = True,
 ) -> None:
     price_cache: dict[str, dict[str, tuple[float, float, float]]] = {}
     snapshot_for_date_cache: dict[str, str] = {}
+    latest_model_rate_cache: dict[str, tuple[float, float, float]] = {}
 
     for t in threads:
         usage_date = t.updated_at.date().isoformat()
         log = log_daily.get((usage_date, t.thread_id), {"message_events": 0, "error_events": 0, "warn_events": 0})
+        if not has_logs_source:
+            log = {"message_events": 0, "error_events": 0, "warn_events": 0}
 
-        usage = token_usage_by_thread.get(t.thread_id) if token_usage_by_thread else None
-        chat_turn_events = int(chat_turns_daily.get((usage_date, t.thread_id), 0))
+        usage = token_usage_daily_by_thread.get((usage_date, t.thread_id)) if token_usage_daily_by_thread else None
+        if usage is None and token_usage_by_thread:
+            usage = token_usage_by_thread.get(t.thread_id)
+        chat_turn_events_raw = chat_turns_daily.get((usage_date, t.thread_id))
 
         selected_snapshot_id = snapshot_for_date_cache.get(usage_date)
         if not selected_snapshot_id:
@@ -331,7 +370,12 @@ def _build_usage_and_cost(
             price_cache[selected_snapshot_id] = _load_prices(con, selected_snapshot_id)
 
         model_key = (t.model or "").lower()
-        input_rate, cached_rate, output_rate = price_cache[selected_snapshot_id].get(model_key, (2.5, 0.25, 15.0))
+        input_rate, cached_rate, output_rate = _resolve_model_rates(
+            con,
+            price_cache[selected_snapshot_id],
+            model_key,
+            latest_model_rate_cache,
+        )
 
         estimated_cost, usage_input_tokens, usage_output_tokens = _estimate_cost_for_tokens(
             input_rate,
@@ -352,7 +396,7 @@ def _build_usage_and_cost(
               output_tokens=excluded.output_tokens,
               prompt_chars_est=excluded.prompt_chars_est,
               message_events=excluded.message_events,
-                            chat_turn_events=excluded.chat_turn_events,
+                                                        chat_turn_events=COALESCE(excluded.chat_turn_events, fact_thread_usage_daily.chat_turn_events),
               error_events=excluded.error_events,
               warn_events=excluded.warn_events
             """,
@@ -365,7 +409,7 @@ def _build_usage_and_cost(
                 usage_output_tokens,
                 float(prompt_chars_daily.get(usage_date, 0)),
                 log["message_events"],
-                chat_turn_events,
+                chat_turn_events_raw,
                 log["error_events"],
                 log["warn_events"],
             ],
@@ -415,6 +459,8 @@ class PipelineService:
                     local["prompt_chars_daily"],
                     snapshot_id,
                     local.get("token_usage_by_thread"),
+                    local.get("token_usage_daily_by_thread"),
+                    bool(local.get("has_logs_source", False)),
                 )
                 con.execute(
                     "UPDATE system_runs SET completed_at=?, status='success', detail=? WHERE run_id=?",
@@ -495,6 +541,10 @@ class PipelineService:
         local = load_local_snapshot()
         threads_by_id = {thread.thread_id: thread for thread in local["threads"]}
         token_usage_by_thread: dict[str, dict[str, int]] = local.get("token_usage_by_thread") or {}
+        token_usage_daily_by_thread: dict[tuple[str, str], dict[str, int]] = local.get("token_usage_daily_by_thread") or {}
+        chat_turns_daily: dict[tuple[str, str], int] = local.get("chat_turns_daily") or {}
+        log_daily: dict[tuple[str, str], dict[str, int]] = local.get("log_daily") or {}
+        has_logs_source = bool(local.get("has_logs_source", False))
 
         updated_rows = 0
         with get_connection() as con:
@@ -507,6 +557,7 @@ class PipelineService:
             ).fetchall()
 
             snapshot_price_cache: dict[str, dict[str, tuple[float, float, float]]] = {}
+            latest_model_rate_cache: dict[str, tuple[float, float, float]] = {}
             for usage_date, thread_id, project_id, tokens_total, input_tokens, output_tokens in usage_rows:
                 selected_snapshot_id = _select_pricing_snapshot_for_date(con, usage_date)
                 if not selected_snapshot_id:
@@ -517,10 +568,18 @@ class PipelineService:
 
                 thread = threads_by_id.get(thread_id)
                 model_key = (thread.model if thread and thread.model else "").lower()
-                input_rate, cached_rate, output_rate = snapshot_price_cache[selected_snapshot_id].get(model_key, (2.5, 0.25, 15.0))
+                input_rate, cached_rate, output_rate = _resolve_model_rates(
+                    con,
+                    snapshot_price_cache[selected_snapshot_id],
+                    model_key,
+                    latest_model_rate_cache,
+                )
 
                 usage: dict[str, int] | None = None
-                if thread and thread.updated_at.date() == usage_date and thread_id in token_usage_by_thread:
+                usage_date_key = usage_date.isoformat()
+                if (usage_date_key, thread_id) in token_usage_daily_by_thread:
+                    usage = token_usage_daily_by_thread[(usage_date_key, thread_id)]
+                elif thread and thread.updated_at.date() == usage_date and thread_id in token_usage_by_thread:
                     usage = token_usage_by_thread[thread_id]
                 elif input_tokens is not None and output_tokens is not None:
                     usage = {
@@ -537,6 +596,42 @@ class PipelineService:
                     output_rate,
                     float(tokens_total or 0),
                     usage,
+                )
+
+                if has_logs_source:
+                    log = log_daily.get((usage_date_key, thread_id), {"message_events": 0, "error_events": 0, "warn_events": 0})
+                else:
+                    log = {"message_events": 0, "error_events": 0, "warn_events": 0}
+                chat_turn_events = chat_turns_daily.get((usage_date_key, thread_id))
+
+                if usage is not None:
+                    usage_input_tokens = float(usage.get("input_tokens", 0))
+                    usage_output_tokens = float(usage.get("output_tokens", 0))
+                else:
+                    usage_input_tokens = float(input_tokens or 0)
+                    usage_output_tokens = float(output_tokens or 0)
+
+                con.execute(
+                    """
+                    UPDATE fact_thread_usage_daily
+                    SET input_tokens = ?,
+                        output_tokens = ?,
+                        message_events = ?,
+                        chat_turn_events = COALESCE(?, chat_turn_events),
+                        error_events = ?,
+                        warn_events = ?
+                    WHERE date = ? AND thread_id = ?
+                    """,
+                    [
+                        usage_input_tokens,
+                        usage_output_tokens,
+                        int(log.get("message_events", 0)),
+                        chat_turn_events,
+                        int(log.get("error_events", 0)),
+                        int(log.get("warn_events", 0)),
+                        usage_date,
+                        thread_id,
+                    ],
                 )
 
                 con.execute(
