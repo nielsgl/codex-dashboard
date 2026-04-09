@@ -4,10 +4,15 @@ import { useQuery } from '@tanstack/react-query'
 
 import { api } from '../api'
 import { LineChart } from '../components/LineChart'
+import { formatNumber, formatUsd } from '../lib/format'
 
 function formatRate(value: number | null) {
   if (value === null) return '-'
   return `$${value.toFixed(3)}`
+}
+
+function formatPct(value: number) {
+  return `${(value * 100).toFixed(1)}%`
 }
 
 export function PricingPage() {
@@ -31,6 +36,11 @@ export function PricingPage() {
     queryKey: ['pricing-model-timeline', selectedModel],
     queryFn: () => api.pricingModelTimeline(selectedModel),
     enabled: Boolean(selectedModel),
+  })
+
+  const diagnosticsQuery = useQuery({
+    queryKey: ['pricing-cost-diagnostics'],
+    queryFn: api.pricingCostDiagnostics,
   })
 
   const modelOptions = useMemo(() => {
@@ -58,6 +68,120 @@ export function PricingPage() {
         </div>
         <p><Link to="/">Back to overview</Link></p>
       </header>
+
+      <section className="panel">
+        <header className="panel-header row-between">
+          <h3>Cost Diagnostics</h3>
+          <span className="state">{diagnosticsQuery.data ? formatNumber(diagnosticsQuery.data.summary.rows_total) : '-'} rows</span>
+        </header>
+
+        {diagnosticsQuery.data ? (
+          <>
+            <div className="metric-grid">
+              <article className="metric-card">
+                <p className="label">Estimated Cost Total</p>
+                <p className="value">{formatUsd(diagnosticsQuery.data.summary.estimated_cost_total)}</p>
+                <p className="hint">All rows in fact_thread_cost_daily</p>
+              </article>
+              <article className="metric-card">
+                <p className="label">Rollout Daily Coverage</p>
+                <p className="value">{formatUsd(diagnosticsQuery.data.summary.usage_coverage.rollout_daily_cost)}</p>
+                <p className="hint">Input/cached/output from per-day token_count deltas</p>
+              </article>
+              <article className="metric-card">
+                <p className="label">Latest Rollout Coverage</p>
+                <p className="value">{formatUsd(diagnosticsQuery.data.summary.usage_coverage.rollout_latest_cost)}</p>
+                <p className="hint">Thread-level latest token_count fallback</p>
+              </article>
+              <article className="metric-card">
+                <p className="label">Default Model-Rate Coverage</p>
+                <p className="value">{formatUsd(diagnosticsQuery.data.summary.rate_coverage.default_model_cost)}</p>
+                <p className="hint">Rows priced with hardcoded model defaults</p>
+              </article>
+            </div>
+
+            <section className="two-col">
+              <div className="panel">
+                <header className="panel-header">
+                  <h3>Usage Source Share</h3>
+                </header>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Source</th>
+                      <th>Rows</th>
+                      <th>Cost</th>
+                      <th>Share</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {diagnosticsQuery.data.usage_sources.map((row) => (
+                      <tr key={row.usage_source}>
+                        <td>{row.usage_source}</td>
+                        <td>{formatNumber(row.row_count)}</td>
+                        <td>{formatUsd(row.cost_total)}</td>
+                        <td>{formatPct(row.cost_share)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="panel">
+                <header className="panel-header">
+                  <h3>Rate Source Share</h3>
+                </header>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Source</th>
+                      <th>Rows</th>
+                      <th>Cost</th>
+                      <th>Share</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {diagnosticsQuery.data.rate_sources.map((row) => (
+                      <tr key={row.rate_source}>
+                        <td>{row.rate_source}</td>
+                        <td>{formatNumber(row.row_count)}</td>
+                        <td>{formatUsd(row.cost_total)}</td>
+                        <td>{formatPct(row.cost_share)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <header className="panel-header">
+              <h3>Top Models By Estimated Cost</h3>
+            </header>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>Rows</th>
+                  <th>Cost</th>
+                  <th>Share</th>
+                </tr>
+              </thead>
+              <tbody>
+                {diagnosticsQuery.data.top_models.map((row) => (
+                  <tr key={row.model}>
+                    <td>{row.model}</td>
+                    <td>{formatNumber(row.row_count)}</td>
+                    <td>{formatUsd(row.cost_total)}</td>
+                    <td>{formatPct(row.cost_share)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        ) : (
+          <p className="state">Loading diagnostics...</p>
+        )}
+      </section>
 
       <section className="panel">
         <header className="panel-header row-between">

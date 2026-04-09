@@ -126,3 +126,38 @@ export type ModelTimelineItem = {
   cached_input_per_1m: number | null
   output_per_1m: number | null
 }
+
+export type PricingCostDiagnostics = {
+  summary: {
+    rows_total: number
+    estimated_cost_total: number
+    usage_coverage: {
+      rollout_daily_cost: number
+      rollout_latest_cost: number
+      stored_usage_cost: number
+    }
+    rate_coverage: {
+      snapshot_model_cost: number
+      latest_model_cost: number
+      default_model_cost: number
+    }
+  }
+  usage_sources: {
+    usage_source: string
+    row_count: number
+    cost_total: number
+    cost_share: number
+  }[]
+  rate_sources: {
+    rate_source: string
+    row_count: number
+    cost_total: number
+    cost_share: number
+  }[]
+  top_models: {
+    model: string
+    row_count: number
+    cost_total: number
+    cost_share: number
+  }[]
+}

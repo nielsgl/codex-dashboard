@@ -490,3 +490,107 @@ def pricing_model_timeline(model: str):
 def pricing_backfill() -> dict:
     result = pipeline_service.run_cost_backfill()
     return {"status": "success", **result}
+
+
+@router.get("/pricing/cost-diagnostics")
+def pricing_cost_diagnostics() -> dict:
+    ensure_db()
+    with get_connection() as con:
+        summary_row = con.execute(
+            """
+            SELECT
+              COUNT(*) AS rows_total,
+              SUM(COALESCE(estimated_cost_usd, 0)) AS estimated_cost_total,
+              SUM(CASE WHEN usage_source = 'rollout_daily' THEN COALESCE(estimated_cost_usd, 0) ELSE 0 END) AS rollout_daily_cost,
+              SUM(CASE WHEN usage_source = 'rollout_latest' THEN COALESCE(estimated_cost_usd, 0) ELSE 0 END) AS rollout_latest_cost,
+              SUM(CASE WHEN usage_source = 'stored_usage' OR usage_source IS NULL THEN COALESCE(estimated_cost_usd, 0) ELSE 0 END) AS stored_usage_cost,
+              SUM(CASE WHEN rate_source = 'snapshot_model' THEN COALESCE(estimated_cost_usd, 0) ELSE 0 END) AS snapshot_model_cost,
+              SUM(CASE WHEN rate_source = 'latest_model' THEN COALESCE(estimated_cost_usd, 0) ELSE 0 END) AS latest_model_cost,
+              SUM(CASE WHEN rate_source = 'default_model' OR rate_source IS NULL THEN COALESCE(estimated_cost_usd, 0) ELSE 0 END) AS default_model_cost
+            FROM fact_thread_cost_daily
+            """
+        ).fetchone()
+
+        usage_rows = con.execute(
+            """
+            SELECT
+              COALESCE(usage_source, 'stored_usage') AS usage_source,
+              COUNT(*) AS row_count,
+              SUM(COALESCE(estimated_cost_usd, 0)) AS cost_total
+            FROM fact_thread_cost_daily
+            GROUP BY 1
+            ORDER BY cost_total DESC
+            """
+        ).fetchall()
+
+        rate_rows = con.execute(
+            """
+            SELECT
+              COALESCE(rate_source, 'default_model') AS rate_source,
+              COUNT(*) AS row_count,
+              SUM(COALESCE(estimated_cost_usd, 0)) AS cost_total
+            FROM fact_thread_cost_daily
+            GROUP BY 1
+            ORDER BY cost_total DESC
+            """
+        ).fetchall()
+
+        model_rows = con.execute(
+            """
+            SELECT
+              COALESCE(NULLIF(lower(t.model), ''), '(unknown)') AS model,
+              COUNT(*) AS row_count,
+              SUM(COALESCE(c.estimated_cost_usd, 0)) AS cost_total
+            FROM fact_thread_cost_daily c
+            LEFT JOIN dim_thread t ON t.thread_id = c.thread_id
+            GROUP BY 1
+            ORDER BY cost_total DESC
+            LIMIT 20
+            """
+        ).fetchall()
+
+    rows_total = int(summary_row[0] or 0)
+    estimated_cost_total = float(summary_row[1] or 0)
+    return {
+        "summary": {
+            "rows_total": rows_total,
+            "estimated_cost_total": estimated_cost_total,
+            "usage_coverage": {
+                "rollout_daily_cost": float(summary_row[2] or 0),
+                "rollout_latest_cost": float(summary_row[3] or 0),
+                "stored_usage_cost": float(summary_row[4] or 0),
+            },
+            "rate_coverage": {
+                "snapshot_model_cost": float(summary_row[5] or 0),
+                "latest_model_cost": float(summary_row[6] or 0),
+                "default_model_cost": float(summary_row[7] or 0),
+            },
+        },
+        "usage_sources": [
+            {
+                "usage_source": r[0],
+                "row_count": int(r[1] or 0),
+                "cost_total": float(r[2] or 0),
+                "cost_share": float((float(r[2] or 0) / estimated_cost_total) if estimated_cost_total else 0),
+            }
+            for r in usage_rows
+        ],
+        "rate_sources": [
+            {
+                "rate_source": r[0],
+                "row_count": int(r[1] or 0),
+                "cost_total": float(r[2] or 0),
+                "cost_share": float((float(r[2] or 0) / estimated_cost_total) if estimated_cost_total else 0),
+            }
+            for r in rate_rows
+        ],
+        "top_models": [
+            {
+                "model": r[0],
+                "row_count": int(r[1] or 0),
+                "cost_total": float(r[2] or 0),
+                "cost_share": float((float(r[2] or 0) / estimated_cost_total) if estimated_cost_total else 0),
+            }
+            for r in model_rows
+        ],
+    }
