@@ -265,12 +265,12 @@ def _resolve_model_rates(
     prices_for_snapshot: dict[str, tuple[float, float, float]],
     model_key: str,
     latest_model_rate_cache: dict[str, tuple[float, float, float]],
-) -> tuple[float, float, float]:
+) -> tuple[tuple[float, float, float], str]:
     if model_key and model_key in prices_for_snapshot:
-        return prices_for_snapshot[model_key]
+        return prices_for_snapshot[model_key], "snapshot_model"
 
     if model_key and model_key in latest_model_rate_cache:
-        return latest_model_rate_cache[model_key]
+        return latest_model_rate_cache[model_key], "latest_model"
 
     if model_key:
         row = con.execute(
@@ -287,9 +287,9 @@ def _resolve_model_rates(
         if row:
             rates = (float(row[0]), float(row[1]), float(row[2]))
             latest_model_rate_cache[model_key] = rates
-            return rates
+            return rates, "latest_model"
 
-    return (2.5, 0.25, 15.0)
+    return (2.5, 0.25, 15.0), "default_model"
 
 
 def _rebuild_project_rollups(con: DuckDBPyConnection) -> None:
@@ -370,12 +370,16 @@ def _build_usage_and_cost(
             price_cache[selected_snapshot_id] = _load_prices(con, selected_snapshot_id)
 
         model_key = (t.model or "").lower()
-        input_rate, cached_rate, output_rate = _resolve_model_rates(
+        (input_rate, cached_rate, output_rate), rate_source = _resolve_model_rates(
             con,
             price_cache[selected_snapshot_id],
             model_key,
             latest_model_rate_cache,
         )
+
+        usage_source = "rollout_daily"
+        if usage is None:
+            usage_source = "rollout_latest" if token_usage_by_thread and t.thread_id in token_usage_by_thread else "stored_usage"
 
         estimated_cost, usage_input_tokens, usage_output_tokens = _estimate_cost_for_tokens(
             input_rate,
@@ -417,16 +421,27 @@ def _build_usage_and_cost(
 
         con.execute(
             """
-                        INSERT INTO fact_thread_cost_daily(date, thread_id, project_id, estimated_cost_usd, reported_cost_usd, cost_confidence, pricing_snapshot_id, computed_at)
-                        VALUES (?, ?, ?, ?, NULL, 'estimated', ?, ?)
+                        INSERT INTO fact_thread_cost_daily(date, thread_id, project_id, estimated_cost_usd, reported_cost_usd, cost_confidence, pricing_snapshot_id, usage_source, rate_source, computed_at)
+                        VALUES (?, ?, ?, ?, NULL, 'estimated', ?, ?, ?, ?)
             ON CONFLICT(date, thread_id) DO UPDATE SET
               project_id=excluded.project_id,
               estimated_cost_usd=excluded.estimated_cost_usd,
               cost_confidence=excluded.cost_confidence,
                             pricing_snapshot_id=excluded.pricing_snapshot_id,
+                            usage_source=excluded.usage_source,
+                            rate_source=excluded.rate_source,
                             computed_at=excluded.computed_at
             """,
-                        [usage_date, t.thread_id, t.project_id, estimated_cost, selected_snapshot_id, _now()],
+                        [
+                            usage_date,
+                            t.thread_id,
+                            t.project_id,
+                            estimated_cost,
+                            selected_snapshot_id,
+                            usage_source,
+                            rate_source,
+                            _now(),
+                        ],
         )
 
     _rebuild_project_rollups(con)
@@ -568,7 +583,7 @@ class PipelineService:
 
                 thread = threads_by_id.get(thread_id)
                 model_key = (thread.model if thread and thread.model else "").lower()
-                input_rate, cached_rate, output_rate = _resolve_model_rates(
+                (input_rate, cached_rate, output_rate), rate_source = _resolve_model_rates(
                     con,
                     snapshot_price_cache[selected_snapshot_id],
                     model_key,
@@ -576,11 +591,14 @@ class PipelineService:
                 )
 
                 usage: dict[str, int] | None = None
+                usage_source = "stored_usage"
                 usage_date_key = usage_date.isoformat()
                 if (usage_date_key, thread_id) in token_usage_daily_by_thread:
                     usage = token_usage_daily_by_thread[(usage_date_key, thread_id)]
+                    usage_source = "rollout_daily"
                 elif thread and thread.updated_at.date() == usage_date and thread_id in token_usage_by_thread:
                     usage = token_usage_by_thread[thread_id]
+                    usage_source = "rollout_latest"
                 elif input_tokens is not None and output_tokens is not None:
                     usage = {
                         "total_tokens": int(tokens_total or 0),
@@ -636,14 +654,25 @@ class PipelineService:
 
                 con.execute(
                     """
-                    INSERT INTO fact_thread_cost_daily(date, thread_id, project_id, estimated_cost_usd, reported_cost_usd, cost_confidence, pricing_snapshot_id, computed_at)
-                    VALUES (?, ?, ?, ?, NULL, 'estimated', ?, ?)
+                                        INSERT INTO fact_thread_cost_daily(date, thread_id, project_id, estimated_cost_usd, reported_cost_usd, cost_confidence, pricing_snapshot_id, usage_source, rate_source, computed_at)
+                                        VALUES (?, ?, ?, ?, NULL, 'estimated', ?, ?, ?, ?)
                     ON CONFLICT(date, thread_id) DO UPDATE SET
                       estimated_cost_usd=excluded.estimated_cost_usd,
                       pricing_snapshot_id=excluded.pricing_snapshot_id,
+                                            usage_source=excluded.usage_source,
+                                            rate_source=excluded.rate_source,
                       computed_at=excluded.computed_at
                     """,
-                    [usage_date, thread_id, project_id, estimated_cost, selected_snapshot_id, _now()],
+                                        [
+                                                usage_date,
+                                                thread_id,
+                                                project_id,
+                                                estimated_cost,
+                                                selected_snapshot_id,
+                                                usage_source,
+                                                rate_source,
+                                                _now(),
+                                        ],
                 )
                 updated_rows += 1
 

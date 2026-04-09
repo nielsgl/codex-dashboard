@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS fact_thread_cost_daily (
   reported_cost_usd DOUBLE,
   cost_confidence TEXT,
   pricing_snapshot_id TEXT,
+  usage_source TEXT,
+  rate_source TEXT,
   computed_at TIMESTAMP,
   PRIMARY KEY (date, thread_id)
 );
@@ -138,6 +140,12 @@ def _ensure_compatible_schema(con: duckdb.DuckDBPyConnection) -> None:
 
     if not _has_column(con, "fact_thread_cost_daily", "computed_at"):
         con.execute("ALTER TABLE fact_thread_cost_daily ADD COLUMN computed_at TIMESTAMP")
+
+    if not _has_column(con, "fact_thread_cost_daily", "usage_source"):
+      con.execute("ALTER TABLE fact_thread_cost_daily ADD COLUMN usage_source TEXT")
+
+    if not _has_column(con, "fact_thread_cost_daily", "rate_source"):
+      con.execute("ALTER TABLE fact_thread_cost_daily ADD COLUMN rate_source TEXT")
 
     if not _has_column(con, "fact_thread_usage_daily", "chat_turn_events"):
       con.execute("ALTER TABLE fact_thread_usage_daily ADD COLUMN chat_turn_events BIGINT")
