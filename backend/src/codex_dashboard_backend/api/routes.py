@@ -363,9 +363,12 @@ def pricing_snapshots():
     with get_connection() as con:
         rows = con.execute(
             """
-            SELECT pricing_snapshot_id, source_url, captured_at, effective_from, effective_to, raw_snapshot_hash
-            FROM dim_pricing_snapshot
-            ORDER BY captured_at DESC
+            SELECT s.pricing_snapshot_id, s.source_url, s.captured_at, s.effective_from, s.effective_to, s.raw_snapshot_hash,
+                   s.source_status, COUNT(m.model) AS model_count
+            FROM dim_pricing_snapshot s
+            LEFT JOIN fact_model_pricing m ON m.pricing_snapshot_id = s.pricing_snapshot_id
+            GROUP BY 1,2,3,4,5,6,7
+            ORDER BY s.captured_at DESC
             """
         ).fetchall()
 
@@ -381,6 +384,90 @@ def pricing_snapshots():
                 "effective_from": str(r[3]) if r[3] else None,
                 "effective_to": str(r[4]) if r[4] else None,
                 "raw_snapshot_hash": r[5],
+                "source_status": r[6] or "unknown",
+                "model_count": int(r[7] or 0),
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.get("/pricing/snapshots/{snapshot_id}/models")
+def pricing_snapshot_models(snapshot_id: str):
+    ensure_db()
+    with get_connection() as con:
+        snapshot = con.execute(
+            """
+            SELECT pricing_snapshot_id, source_url, captured_at, effective_from, effective_to, raw_snapshot_hash, source_status
+            FROM dim_pricing_snapshot
+            WHERE pricing_snapshot_id = ?
+            """,
+            [snapshot_id],
+        ).fetchone()
+        if not snapshot:
+            raise HTTPException(status_code=404, detail="Snapshot not found")
+
+        rows = con.execute(
+            """
+            SELECT model, input_per_1m, cached_input_per_1m, output_per_1m, notes
+            FROM fact_model_pricing
+            WHERE pricing_snapshot_id = ?
+            ORDER BY model
+            """,
+            [snapshot_id],
+        ).fetchall()
+
+    return {
+        "snapshot": {
+            "pricing_snapshot_id": snapshot[0],
+            "source_url": snapshot[1],
+            "captured_at": str(snapshot[2]),
+            "effective_from": str(snapshot[3]) if snapshot[3] else None,
+            "effective_to": str(snapshot[4]) if snapshot[4] else None,
+            "raw_snapshot_hash": snapshot[5],
+            "source_status": snapshot[6] or "unknown",
+        },
+        "items": [
+            {
+                "model": r[0],
+                "input_per_1m": float(r[1]) if r[1] is not None else None,
+                "cached_input_per_1m": float(r[2]) if r[2] is not None else None,
+                "output_per_1m": float(r[3]) if r[3] is not None else None,
+                "notes": r[4] or "",
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.get("/pricing/model-timeline")
+def pricing_model_timeline(model: str):
+    ensure_db()
+    with get_connection() as con:
+        rows = con.execute(
+            """
+            SELECT s.pricing_snapshot_id, s.captured_at, s.effective_from, s.effective_to, s.source_status,
+                   m.input_per_1m, m.cached_input_per_1m, m.output_per_1m
+            FROM fact_model_pricing m
+            JOIN dim_pricing_snapshot s ON s.pricing_snapshot_id = m.pricing_snapshot_id
+            WHERE lower(m.model) = lower(?)
+            ORDER BY s.captured_at
+            """,
+            [model],
+        ).fetchall()
+
+    return {
+        "model": model,
+        "items": [
+            {
+                "pricing_snapshot_id": r[0],
+                "captured_at": str(r[1]),
+                "effective_from": str(r[2]) if r[2] else None,
+                "effective_to": str(r[3]) if r[3] else None,
+                "source_status": r[4] or "unknown",
+                "input_per_1m": float(r[5]) if r[5] is not None else None,
+                "cached_input_per_1m": float(r[6]) if r[6] is not None else None,
+                "output_per_1m": float(r[7]) if r[7] is not None else None,
             }
             for r in rows
         ],

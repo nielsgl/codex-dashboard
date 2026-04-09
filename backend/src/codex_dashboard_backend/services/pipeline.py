@@ -5,7 +5,7 @@ import io
 import json
 import uuid
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from duckdb import DuckDBPyConnection
@@ -19,14 +19,39 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _upsert_pricing(con: DuckDBPyConnection, pricing_snapshot_id: str, captured_at: datetime, raw_hash: str, prices: list[Any]) -> None:
+def _upsert_pricing(
+    con: DuckDBPyConnection,
+    pricing_snapshot_id: str,
+    captured_at: datetime,
+    raw_hash: str,
+    prices: list[Any],
+    source_status: str,
+) -> None:
     con.execute(
         """
-        INSERT INTO dim_pricing_snapshot(pricing_snapshot_id, source_url, captured_at, effective_from, effective_to, raw_snapshot_hash)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(pricing_snapshot_id) DO NOTHING
+        INSERT INTO dim_pricing_snapshot(pricing_snapshot_id, source_url, captured_at, effective_from, effective_to, raw_snapshot_hash, source_status)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(pricing_snapshot_id) DO UPDATE SET
+          source_url=excluded.source_url,
+          captured_at=excluded.captured_at,
+          effective_from=excluded.effective_from,
+          raw_snapshot_hash=excluded.raw_snapshot_hash,
+          source_status=excluded.source_status
         """,
-        [pricing_snapshot_id, "https://openai.com/api/pricing/", captured_at, captured_at.date(), None, raw_hash],
+        [pricing_snapshot_id, "https://openai.com/api/pricing/", captured_at, captured_at.date(), None, raw_hash, source_status],
+    )
+
+    # Keep snapshot windows non-overlapping inside the same source tier.
+    con.execute(
+        """
+        UPDATE dim_pricing_snapshot
+        SET effective_to = ?
+        WHERE source_status = ?
+          AND pricing_snapshot_id <> ?
+          AND effective_to IS NULL
+          AND effective_from < ?
+        """,
+        [captured_at.date(), source_status, pricing_snapshot_id, captured_at.date()],
     )
 
     for p in prices:
@@ -114,6 +139,47 @@ def _load_prices(con: DuckDBPyConnection, pricing_snapshot_id: str) -> dict[str,
     return {row[0]: (float(row[1]), float(row[2]), float(row[3])) for row in rows}
 
 
+def _select_pricing_snapshot_for_date(con: DuckDBPyConnection, target_date: date) -> str | None:
+    live = con.execute(
+        """
+        SELECT pricing_snapshot_id
+        FROM dim_pricing_snapshot
+        WHERE source_status = 'live'
+          AND effective_from <= ?
+          AND (effective_to IS NULL OR effective_to >= ?)
+        ORDER BY captured_at DESC
+        LIMIT 1
+        """,
+        [target_date, target_date],
+    ).fetchone()
+    if live:
+        return live[0]
+
+    fallback = con.execute(
+        """
+        SELECT pricing_snapshot_id
+        FROM dim_pricing_snapshot
+        WHERE effective_from <= ?
+          AND (effective_to IS NULL OR effective_to >= ?)
+        ORDER BY captured_at DESC
+        LIMIT 1
+        """,
+        [target_date, target_date],
+    ).fetchone()
+    if fallback:
+        return fallback[0]
+
+    last = con.execute(
+        """
+        SELECT pricing_snapshot_id
+        FROM dim_pricing_snapshot
+        ORDER BY captured_at DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    return last[0] if last else None
+
+
 def _build_usage_and_cost(
     con: DuckDBPyConnection,
     threads: list[ThreadRow],
@@ -122,7 +188,8 @@ def _build_usage_and_cost(
     pricing_snapshot_id: str,
     token_usage_by_thread: dict[str, dict[str, int]] | None = None,
 ) -> None:
-    prices = _load_prices(con, pricing_snapshot_id)
+    price_cache: dict[str, dict[str, tuple[float, float, float]]] = {}
+    snapshot_for_date_cache: dict[str, str] = {}
 
     for t in threads:
         usage_date = t.updated_at.date().isoformat()
@@ -130,8 +197,16 @@ def _build_usage_and_cost(
 
         usage = token_usage_by_thread.get(t.thread_id) if token_usage_by_thread else None
 
+        selected_snapshot_id = snapshot_for_date_cache.get(usage_date)
+        if not selected_snapshot_id:
+            selected_snapshot_id = _select_pricing_snapshot_for_date(con, t.updated_at.date()) or pricing_snapshot_id
+            snapshot_for_date_cache[usage_date] = selected_snapshot_id
+
+        if selected_snapshot_id not in price_cache:
+            price_cache[selected_snapshot_id] = _load_prices(con, selected_snapshot_id)
+
         model_key = (t.model or "").lower()
-        input_rate, cached_rate, output_rate = prices.get(model_key, (2.5, 0.25, 15.0))
+        input_rate, cached_rate, output_rate = price_cache[selected_snapshot_id].get(model_key, (2.5, 0.25, 15.0))
 
         if usage:
             total_input_tokens = float(usage.get("input_tokens", 0))
@@ -183,15 +258,16 @@ def _build_usage_and_cost(
 
         con.execute(
             """
-            INSERT INTO fact_thread_cost_daily(date, thread_id, project_id, estimated_cost_usd, reported_cost_usd, cost_confidence, pricing_snapshot_id)
-            VALUES (?, ?, ?, ?, NULL, 'estimated', ?)
+                        INSERT INTO fact_thread_cost_daily(date, thread_id, project_id, estimated_cost_usd, reported_cost_usd, cost_confidence, pricing_snapshot_id, computed_at)
+                        VALUES (?, ?, ?, ?, NULL, 'estimated', ?, ?)
             ON CONFLICT(date, thread_id) DO UPDATE SET
               project_id=excluded.project_id,
               estimated_cost_usd=excluded.estimated_cost_usd,
               cost_confidence=excluded.cost_confidence,
-              pricing_snapshot_id=excluded.pricing_snapshot_id
+                            pricing_snapshot_id=excluded.pricing_snapshot_id,
+                            computed_at=excluded.computed_at
             """,
-            [usage_date, t.thread_id, t.project_id, estimated_cost, pricing_snapshot_id],
+                        [usage_date, t.thread_id, t.project_id, estimated_cost, selected_snapshot_id, _now()],
         )
 
     con.execute(
@@ -244,11 +320,11 @@ class PipelineService:
             )
 
         try:
-            snapshot_id, captured_at, raw_hash, prices = fetch_pricing_snapshot()
+            snapshot_id, captured_at, raw_hash, prices, source_status = fetch_pricing_snapshot()
             local = load_local_snapshot()
 
             with get_connection() as con:
-                _upsert_pricing(con, snapshot_id, captured_at, raw_hash, prices)
+                _upsert_pricing(con, snapshot_id, captured_at, raw_hash, prices, source_status)
                 _upsert_threads(con, local["threads"])
                 _build_usage_and_cost(
                     con,

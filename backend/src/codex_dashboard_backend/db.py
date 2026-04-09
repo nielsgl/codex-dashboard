@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS fact_thread_cost_daily (
   reported_cost_usd DOUBLE,
   cost_confidence TEXT,
   pricing_snapshot_id TEXT,
+  computed_at TIMESTAMP,
   PRIMARY KEY (date, thread_id)
 );
 
@@ -74,7 +75,8 @@ CREATE TABLE IF NOT EXISTS dim_pricing_snapshot (
   captured_at TIMESTAMP,
   effective_from DATE,
   effective_to DATE,
-  raw_snapshot_hash TEXT
+  raw_snapshot_hash TEXT,
+  source_status TEXT
 );
 
 CREATE TABLE IF NOT EXISTS fact_model_pricing (
@@ -112,6 +114,27 @@ def ensure_db() -> None:
     settings.app_data_dir.mkdir(parents=True, exist_ok=True)
     with get_connection() as con:
         con.execute(SCHEMA_SQL)
+        _ensure_compatible_schema(con)
+
+
+def _has_column(con: duckdb.DuckDBPyConnection, table: str, column: str) -> bool:
+    row = con.execute(
+        """
+        SELECT COUNT(*)
+        FROM information_schema.columns
+        WHERE table_schema = 'main' AND table_name = ? AND column_name = ?
+        """,
+        [table, column],
+    ).fetchone()
+    return bool(row and row[0] > 0)
+
+
+def _ensure_compatible_schema(con: duckdb.DuckDBPyConnection) -> None:
+    if not _has_column(con, "dim_pricing_snapshot", "source_status"):
+        con.execute("ALTER TABLE dim_pricing_snapshot ADD COLUMN source_status TEXT")
+
+    if not _has_column(con, "fact_thread_cost_daily", "computed_at"):
+        con.execute("ALTER TABLE fact_thread_cost_daily ADD COLUMN computed_at TIMESTAMP")
 
 
 @contextmanager

@@ -74,8 +74,9 @@ def _parse_prices(lines: Iterable[str]) -> Dict[str, ModelPrice]:
     return model_prices
 
 
-def fetch_pricing_snapshot() -> tuple[str, datetime, str, List[ModelPrice]]:
+def fetch_pricing_snapshot() -> tuple[str, datetime, str, List[ModelPrice], str]:
     captured_at = datetime.now(timezone.utc)
+    source_status = "live"
     try:
         response = httpx.get(settings.pricing_source_url, timeout=15)
         response.raise_for_status()
@@ -85,7 +86,8 @@ def fetch_pricing_snapshot() -> tuple[str, datetime, str, List[ModelPrice]]:
         parsed = _parse_prices(lines)
     except Exception:
         raw_hash = "fallback"
+        source_status = "fallback"
         parsed = _parse_prices([])
 
     snapshot_id = f"pricing-{captured_at.strftime('%Y%m%d%H%M%S')}-{raw_hash[:8]}"
-    return snapshot_id, captured_at, raw_hash, sorted(parsed.values(), key=lambda x: x.model)
+    return snapshot_id, captured_at, raw_hash, sorted(parsed.values(), key=lambda x: x.model), source_status
