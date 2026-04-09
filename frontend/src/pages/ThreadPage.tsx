@@ -1,0 +1,133 @@
+import { Link, useParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+
+import { api } from '../api'
+import { LineChart } from '../components/LineChart'
+import { formatNumber, formatUsd } from '../lib/format'
+
+export function ThreadPage() {
+  const { threadId = '' } = useParams()
+  const query = useQuery({
+    queryKey: ['thread-detail', threadId],
+    queryFn: () => api.threadDetail(threadId),
+    enabled: Boolean(threadId),
+  })
+
+  if (query.isLoading) {
+    return <main className="dashboard-shell"><p className="state">Loading thread...</p></main>
+  }
+
+  if (!query.data) {
+    return <main className="dashboard-shell"><p className="state">No data</p></main>
+  }
+
+  const timeline = query.data.timeline
+  const tokenUsage = query.data.thread.token_usage
+  const denominator = tokenUsage?.total_tokens || 1
+
+  return (
+    <main className="dashboard-shell">
+      <header className="topbar compact">
+        <h1>Thread Detail</h1>
+        <p><Link to={'/projects/' + query.data.thread.project_id}>Back to {query.data.thread.project_name ?? query.data.thread.project_id}</Link></p>
+      </header>
+
+      <section className="panel metadata-grid">
+        <div><span>Thread ID</span><strong>{query.data.thread.thread_id}</strong></div>
+        <div><span>Project</span><strong>{query.data.thread.project_name ?? query.data.thread.project_id}</strong></div>
+        <div><span>Model</span><strong>{query.data.thread.model ?? '-'}</strong></div>
+        <div><span>Provider</span><strong>{query.data.thread.model_provider ?? '-'}</strong></div>
+        <div><span>Reasoning</span><strong>{query.data.thread.reasoning_effort ?? '-'}</strong></div>
+        <div><span>CLI Version</span><strong>{query.data.thread.cli_version ?? '-'}</strong></div>
+        <div><span>Archived</span><strong>{query.data.thread.archived ? 'yes' : 'no'}</strong></div>
+      </section>
+
+      <section className="panel">
+        <header className="panel-header">
+          <h3>Token Usage Breakdown</h3>
+          <p>Latest rollout token_count snapshot</p>
+        </header>
+        {tokenUsage ? (
+          <div className="token-breakdown-grid">
+            <div className="token-breakdown-row">
+              <span>Total</span>
+              <strong>{formatNumber(tokenUsage.total_tokens)}</strong>
+              <div className="token-breakdown-track"><div className="token-breakdown-fill token-fill-total" style={{ width: '100%' }} /></div>
+            </div>
+            <div className="token-breakdown-row">
+              <span>Input</span>
+              <strong>{formatNumber(tokenUsage.input_tokens)}</strong>
+              <div className="token-breakdown-track"><div className="token-breakdown-fill token-fill-input" style={{ width: `${Math.min(100, (tokenUsage.input_tokens / denominator) * 100)}%` }} /></div>
+            </div>
+            <div className="token-breakdown-row">
+              <span>Cached Input</span>
+              <strong>{formatNumber(tokenUsage.cached_input_tokens)}</strong>
+              <div className="token-breakdown-track"><div className="token-breakdown-fill token-fill-cached" style={{ width: `${Math.min(100, (tokenUsage.cached_input_tokens / denominator) * 100)}%` }} /></div>
+            </div>
+            <div className="token-breakdown-row">
+              <span>Output</span>
+              <strong>{formatNumber(tokenUsage.output_tokens)}</strong>
+              <div className="token-breakdown-track"><div className="token-breakdown-fill token-fill-output" style={{ width: `${Math.min(100, (tokenUsage.output_tokens / denominator) * 100)}%` }} /></div>
+            </div>
+            <div className="token-breakdown-row">
+              <span>Reasoning Output</span>
+              <strong>{formatNumber(tokenUsage.reasoning_output_tokens)}</strong>
+              <div className="token-breakdown-track"><div className="token-breakdown-fill token-fill-reasoning" style={{ width: `${Math.min(100, (tokenUsage.reasoning_output_tokens / denominator) * 100)}%` }} /></div>
+            </div>
+          </div>
+        ) : (
+          <p className="state">No rollout token breakdown available for this thread yet.</p>
+        )}
+      </section>
+
+      <section className="two-col">
+        <LineChart
+          title="Token Timeline"
+          points={timeline.map((item) => ({ bucket: item.date, value: item.tokens_total }))}
+          yLabel="Tokens"
+          color="#ec4f2f"
+        />
+        <LineChart
+          title="Cost Timeline"
+          points={timeline.map((item) => ({ bucket: item.date, value: item.reported_cost_usd || item.estimated_cost_usd }))}
+          yLabel="USD"
+          color="#0b7f7b"
+        />
+      </section>
+
+      <section className="panel">
+        <header className="panel-header">
+          <h3>Timeline Rows</h3>
+        </header>
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Tokens</th>
+              <th>Messages</th>
+              <th>Errors</th>
+              <th>Estimated</th>
+              <th>Reported</th>
+              <th>Confidence</th>
+              <th>Snapshot</th>
+            </tr>
+          </thead>
+          <tbody>
+            {timeline.map((item) => (
+              <tr key={item.date}>
+                <td>{item.date}</td>
+                <td>{formatNumber(item.tokens_total)}</td>
+                <td>{item.message_events}</td>
+                <td>{item.error_events}</td>
+                <td>{formatUsd(item.estimated_cost_usd)}</td>
+                <td>{formatUsd(item.reported_cost_usd)}</td>
+                <td><span className={'badge badge-' + item.cost_confidence}>{item.cost_confidence}</span></td>
+                <td>{item.pricing_snapshot_id ?? '-'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    </main>
+  )
+}

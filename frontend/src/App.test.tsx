@@ -1,0 +1,63 @@
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { BrowserRouter } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+
+import App from './App'
+
+const mockedApi = vi.hoisted(() => ({
+  kpis: vi.fn(async () => ({ total_threads: 1, total_tokens: 2, estimated_cost_usd: 0.1, reported_cost_usd: 0.0, reconciled_cost_usd: 0.1 })),
+  timeseries: vi.fn(async () => ({ points: [] })),
+  projects: vi.fn(async () => ({ items: [] })),
+  refresh: vi.fn(async () => ({ run_id: 'r1', status: 'success' })),
+  projectThreads: vi.fn(async () => ({ items: [] })),
+  threadDetail: vi.fn(async () => ({ thread: null, timeline: [] })),
+}))
+
+vi.mock('./api', () => ({
+  api: mockedApi,
+}))
+
+vi.mock('./components/LineChart', () => ({
+  LineChart: () => <div>chart</div>,
+}))
+
+beforeEach(() => {
+  vi.clearAllMocks()
+})
+
+describe('App', () => {
+  it('renders dashboard shell heading', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <BrowserRouter>
+          <App />
+        </BrowserRouter>
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText('Codex Usage Console')).toBeInTheDocument()
+  })
+
+  it('refresh button triggers refresh and invalidates cached queries', async () => {
+    const queryClient = new QueryClient()
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BrowserRouter>
+          <App />
+        </BrowserRouter>
+      </QueryClientProvider>,
+    )
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Trigger Refresh' }))
+
+    await waitFor(() => {
+      expect(mockedApi.refresh).toHaveBeenCalledTimes(1)
+    })
+
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['projects'] })
+    })
+  })
+})

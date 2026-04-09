@@ -1,0 +1,67 @@
+export type Kpis = {
+  total_threads: number
+  total_tokens: number
+  estimated_cost_usd: number
+  reported_cost_usd: number
+  reconciled_cost_usd: number
+}
+
+export type TimeseriesPoint = { bucket: string; value: number }
+
+export type ProjectItem = {
+  project_id: string
+  project_name: string
+  cwd_normalized: string
+  tokens_total: number
+  estimated_cost_usd: number
+  reported_cost_usd: number
+  threads_active: number
+  error_rate: number
+}
+
+export type ThreadItem = {
+  thread_id: string
+  title_redacted: string
+  updated_at: string
+  tokens_total: number
+  cost_usd: number
+  cost_confidence: 'estimated' | 'reported' | 'reconciled' | string
+  model: string | null
+}
+
+export type ThreadTimelineItem = {
+  date: string
+  tokens_total: number
+  message_events: number
+  error_events: number
+  warn_events: number
+  estimated_cost_usd: number
+  reported_cost_usd: number
+  cost_confidence: string
+  pricing_snapshot_id: string | null
+}
+
+export type ThreadDetail = {
+  thread: {
+    thread_id: string
+    project_id: string
+    project_name: string | null
+    title_redacted: string
+    source: string | null
+    model_provider: string | null
+    model: string | null
+    reasoning_effort: string | null
+    created_at: string
+    updated_at: string
+    archived: boolean
+    cli_version: string | null
+    token_usage?: {
+      total_tokens: number
+      input_tokens: number
+      cached_input_tokens: number
+      output_tokens: number
+      reasoning_output_tokens: number
+    } | null
+  }
+  timeline: ThreadTimelineItem[]
+}
