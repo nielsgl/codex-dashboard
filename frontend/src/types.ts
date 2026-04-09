@@ -1,6 +1,8 @@
 export type Kpis = {
   total_threads: number
   total_tokens: number
+  total_log_events: number
+  total_chat_turn_events: number
   estimated_cost_usd: number
   reported_cost_usd: number
   reconciled_cost_usd: number
@@ -13,6 +15,8 @@ export type ProjectItem = {
   project_name: string
   cwd_normalized: string
   tokens_total: number
+  log_events_total: number
+  chat_turn_events_total: number
   estimated_cost_usd: number
   reported_cost_usd: number
   threads_active: number
@@ -33,6 +37,7 @@ export type ThreadTimelineItem = {
   date: string
   tokens_total: number
   message_events: number
+  chat_turn_events: number
   error_events: number
   warn_events: number
   estimated_cost_usd: number

@@ -104,7 +104,8 @@ export function ThreadPage() {
             <tr>
               <th>Date</th>
               <th>Tokens</th>
-              <th>Messages</th>
+              <th>Log Events</th>
+              <th>Chat Turns</th>
               <th>Errors</th>
               <th>Estimated</th>
               <th>Reported</th>
@@ -118,6 +119,7 @@ export function ThreadPage() {
                 <td>{item.date}</td>
                 <td>{formatNumber(item.tokens_total)}</td>
                 <td>{item.message_events}</td>
+                <td>{item.chat_turn_events}</td>
                 <td>{item.error_events}</td>
                 <td>{formatUsd(item.estimated_cost_usd)}</td>
                 <td>{formatUsd(item.reported_cost_usd)}</td>

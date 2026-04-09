@@ -77,6 +77,8 @@ export function DashboardPage() {
       <section className="metric-grid">
         <MetricCard label="Threads" value={formatNumber(kpiQuery.data?.total_threads ?? 0)} hint="Distinct threads in range" />
         <MetricCard label="Tokens" value={formatNumber(kpiQuery.data?.total_tokens ?? 0)} hint="Total token footprint" />
+        <MetricCard label="Log Events" value={formatNumber(kpiQuery.data?.total_log_events ?? 0)} hint="Thread-scoped runtime log rows" />
+        <MetricCard label="Chat Turns" value={formatNumber(kpiQuery.data?.total_chat_turn_events ?? 0)} hint="User/assistant message turns" />
         <MetricCard label="Estimated Cost" value={formatUsd(kpiQuery.data?.estimated_cost_usd ?? 0)} hint="Token-mapped estimate" accent />
         <MetricCard label="Reconciled Cost" value={formatUsd(kpiQuery.data?.reconciled_cost_usd ?? 0)} hint="Reported when available" />
         <MetricCard label="Reported Cost" value={formatUsd(kpiQuery.data?.reported_cost_usd ?? 0)} hint="Imported billing data" />
@@ -98,6 +100,8 @@ export function DashboardPage() {
             <tr>
               <th>Project</th>
               <th>Tokens</th>
+              <th>Log Events</th>
+              <th>Chat Turns</th>
               <th>Estimated</th>
               <th>Reported</th>
               <th>Threads</th>
@@ -112,6 +116,8 @@ export function DashboardPage() {
                   <small>{project.cwd_normalized}</small>
                 </td>
                 <td>{formatNumber(project.tokens_total)}</td>
+                <td>{formatNumber(project.log_events_total)}</td>
+                <td>{formatNumber(project.chat_turn_events_total)}</td>
                 <td>{formatUsd(project.estimated_cost_usd)}</td>
                 <td>{formatUsd(project.reported_cost_usd)}</td>
                 <td>{project.threads_active}</td>
