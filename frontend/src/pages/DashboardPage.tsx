@@ -55,6 +55,7 @@ export function DashboardPage() {
           <h1>Codex Usage Console</h1>
           <p>Executive metrics, cost transparency, and drilldown-ready trends.</p>
         </div>
+        <p><Link to="/pricing">Pricing History</Link></p>
       </header>
 
       <section className="filters panel">

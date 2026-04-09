@@ -65,3 +65,46 @@ export type ThreadDetail = {
   }
   timeline: ThreadTimelineItem[]
 }
+
+export type PricingSnapshot = {
+  pricing_snapshot_id: string
+  source_url: string
+  captured_at: string
+  effective_from: string | null
+  effective_to: string | null
+  raw_snapshot_hash: string
+  source_status: string
+  model_count: number
+}
+
+export type ModelPrice = {
+  model: string
+  input_per_1m: number | null
+  cached_input_per_1m: number | null
+  output_per_1m: number | null
+  notes: string
+}
+
+export type PricingSnapshotDetail = {
+  snapshot: {
+    pricing_snapshot_id: string
+    source_url: string
+    captured_at: string
+    effective_from: string | null
+    effective_to: string | null
+    raw_snapshot_hash: string
+    source_status: string
+  }
+  items: ModelPrice[]
+}
+
+export type ModelTimelineItem = {
+  pricing_snapshot_id: string
+  captured_at: string
+  effective_from: string | null
+  effective_to: string | null
+  source_status: string
+  input_per_1m: number | null
+  cached_input_per_1m: number | null
+  output_per_1m: number | null
+}

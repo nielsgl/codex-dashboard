@@ -41,7 +41,6 @@ export function ProjectPage() {
     const filtered = rows.filter((row) => {
       const threadLabel = (row.title_redacted || row.thread_id).toLowerCase()
       const model = (row.model ?? '-').toLowerCase()
-      const confidence = row.cost_confidence.toLowerCase()
 
       if (needle) {
         const matchesSearch = threadLabel.includes(needle) || row.thread_id.toLowerCase().includes(needle) || model.includes(needle)

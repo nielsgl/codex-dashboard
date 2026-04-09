@@ -231,6 +231,17 @@ button:hover {
   color: var(--accent-2);
 }
 
+.linkish-button {
+  all: unset;
+  cursor: pointer;
+  color: var(--accent-2);
+  font-weight: 600;
+}
+
+.linkish-button:hover {
+  text-decoration: underline;
+}
+
 .data-table tbody tr:hover {
   background: #fff5ed;
 }

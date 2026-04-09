@@ -1,4 +1,4 @@
-import type { Kpis, ProjectItem, ThreadDetail, ThreadItem, TimeseriesPoint } from './types'
+import type { Kpis, ModelTimelineItem, PricingSnapshot, PricingSnapshotDetail, ProjectItem, ThreadDetail, ThreadItem, TimeseriesPoint } from './types'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
 
@@ -33,4 +33,7 @@ export const api = {
   projectThreads: (projectId: string, params: { from?: string; to?: string; sort?: string }) =>
     get<{ items: ThreadItem[] }>(`/api/projects/${projectId}/threads?${toQuery(params)}`),
   threadDetail: (threadId: string) => get<ThreadDetail>(`/api/threads/${threadId}`),
+  pricingSnapshots: () => get<{ active_snapshot_id: string | null; items: PricingSnapshot[] }>('/api/pricing/snapshots'),
+  pricingSnapshotModels: (snapshotId: string) => get<PricingSnapshotDetail>(`/api/pricing/snapshots/${snapshotId}/models`),
+  pricingModelTimeline: (model: string) => get<{ model: string; items: ModelTimelineItem[] }>(`/api/pricing/model-timeline?${toQuery({ model })}`),
 }
