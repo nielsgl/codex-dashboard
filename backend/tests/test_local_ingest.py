@@ -1,8 +1,9 @@
 import sqlite3
+from datetime import timedelta
 from datetime import datetime, timezone
 from pathlib import Path
 
-from codex_dashboard_backend.ingest.local import _read_logs_daily, _read_session_rollout_threads, read_rollout_chat_turns_daily, read_rollout_token_usage_map, read_thread_token_usage_from_rollout
+from codex_dashboard_backend.ingest.local import _read_logs_daily, _read_session_rollout_threads, read_rollout_chat_turns_daily, read_rollout_token_usage_daily, read_rollout_token_usage_map, read_thread_chat_turn_breakdown, read_thread_token_usage_from_rollout
 
 
 def test_read_logs_daily_returns_empty_when_logs_table_missing(tmp_path: Path):
@@ -164,3 +165,84 @@ def test_read_rollout_chat_turns_daily_counts_user_and_assistant_messages(tmp_pa
 
     date_key = now.date().isoformat()
     assert result[(date_key, thread_id)] == 2
+
+
+def test_read_thread_chat_turn_breakdown_includes_roles_total_and_unique_turn_ids(tmp_path: Path):
+    now = datetime.now(timezone.utc)
+    thread_id = '019d723d-c1f2-780f-97fe-f31dbd72ea10'
+    rollout_dir = tmp_path / 'sessions' / f"{now.year:04d}" / f"{now.month:02d}" / f"{now.day:02d}"
+    rollout_dir.mkdir(parents=True)
+    rollout_file = rollout_dir / f'rollout-{thread_id}.jsonl'
+    rollout_file.write_text(
+        '\n'.join(
+            [
+                f'{{"type":"session_meta","payload":{{"id":"{thread_id}"}}}}',
+                f'{{"timestamp":"{now.strftime("%Y-%m-%dT12:00:00Z")}","type":"response_item","turn_context":{{"turn_id":"turn-1"}},"payload":{{"type":"message","role":"user"}}}}',
+                f'{{"timestamp":"{now.strftime("%Y-%m-%dT12:01:00Z")}","type":"response_item","turn_context":{{"turn_id":"turn-1"}},"payload":{{"type":"message","role":"assistant"}}}}',
+                f'{{"timestamp":"{now.strftime("%Y-%m-%dT12:02:00Z")}","type":"response_item","turn_context":{{"turn_id":"turn-2"}},"payload":{{"type":"message","role":"assistant"}}}}',
+            ]
+        ) + '\n',
+        encoding='utf-8',
+    )
+
+    result = read_thread_chat_turn_breakdown(tmp_path, thread_id)
+
+    assert result is not None
+    assert result['user_messages'] == 1
+    assert result['assistant_messages'] == 2
+    assert result['total_messages'] == 3
+    assert result['turn_context_count'] == 2
+    assert result['unique_turn_id_count'] == 2
+    assert result['daily'][0]['total_messages'] == 3
+
+
+def test_read_rollout_token_usage_daily_computes_daily_deltas(tmp_path: Path):
+    now = datetime.now(timezone.utc)
+    thread_id = '019d71d6-7211-79f1-8568-b8a513b2d853'
+    day1 = now.replace(hour=10, minute=0, second=0, microsecond=0)
+    day2 = day1 + timedelta(days=1)
+
+    rollout_dir_1 = tmp_path / 'sessions' / f"{day1.year:04d}" / f"{day1.month:02d}" / f"{day1.day:02d}"
+    rollout_dir_2 = tmp_path / 'sessions' / f"{day2.year:04d}" / f"{day2.month:02d}" / f"{day2.day:02d}"
+    rollout_dir_1.mkdir(parents=True)
+    rollout_dir_2.mkdir(parents=True)
+
+    (rollout_dir_1 / f'rollout-{thread_id}.jsonl').write_text(
+        '\n'.join(
+            [
+                f'{{"type":"session_meta","payload":{{"id":"{thread_id}"}}}}',
+                f'{{"timestamp":"{day1.strftime("%Y-%m-%dT10:00:00Z")}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":100,"cached_input_tokens":10,"output_tokens":20,"reasoning_output_tokens":5,"total_tokens":120}}}}}}}}',
+                f'{{"timestamp":"{day1.strftime("%Y-%m-%dT11:00:00Z")}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":180,"cached_input_tokens":20,"output_tokens":40,"reasoning_output_tokens":9,"total_tokens":220}}}}}}}}',
+            ]
+        ) + '\n',
+        encoding='utf-8',
+    )
+
+    (rollout_dir_2 / f'rollout-{thread_id}.jsonl').write_text(
+        '\n'.join(
+            [
+                f'{{"type":"session_meta","payload":{{"id":"{thread_id}"}}}}',
+                f'{{"timestamp":"{day2.strftime("%Y-%m-%dT10:00:00Z")}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":240,"cached_input_tokens":40,"output_tokens":80,"reasoning_output_tokens":12,"total_tokens":320}}}}}}}}',
+            ]
+        ) + '\n',
+        encoding='utf-8',
+    )
+
+    result = read_rollout_token_usage_daily(tmp_path, [thread_id])
+
+    day1_key = day1.date().isoformat()
+    day2_key = day2.date().isoformat()
+    assert result[(day1_key, thread_id)] == {
+        'total_tokens': 220,
+        'input_tokens': 180,
+        'cached_input_tokens': 20,
+        'output_tokens': 40,
+        'reasoning_output_tokens': 9,
+    }
+    assert result[(day2_key, thread_id)] == {
+        'total_tokens': 100,
+        'input_tokens': 60,
+        'cached_input_tokens': 20,
+        'output_tokens': 40,
+        'reasoning_output_tokens': 3,
+    }

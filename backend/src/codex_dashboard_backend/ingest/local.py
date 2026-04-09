@@ -218,6 +218,27 @@ def _read_logs_daily(path: Path) -> Dict[tuple[str, str], dict]:
     return out
 
 
+def _has_logs_source(path: Path) -> bool:
+    if not path.exists():
+        return False
+
+    con = sqlite3.connect(str(path))
+    con.row_factory = sqlite3.Row
+    table_exists = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='logs' LIMIT 1").fetchone()
+    if not table_exists:
+        con.close()
+        return False
+
+    columns = {
+        row[1]
+        for row in con.execute("PRAGMA table_info(logs)").fetchall()
+    }
+    con.close()
+
+    required = {"ts", "thread_id", "level"}
+    return required.issubset(columns)
+
+
 def _read_history_daily(path: Path) -> Dict[str, int]:
     if not path.exists():
         return {}
@@ -299,6 +320,107 @@ def read_rollout_chat_turns_daily(
             continue
 
     return counts
+
+
+def read_thread_chat_turn_breakdown(
+    codex_home: Path,
+    thread_id: str,
+    max_age_days: int = 3650,
+) -> dict[str, object] | None:
+    sessions_root = codex_home / "sessions"
+    if not sessions_root.exists() or not thread_id:
+        return None
+
+    cutoff = datetime.now(timezone.utc).date() - timedelta(days=max_age_days)
+    per_day: dict[str, dict[str, int]] = {}
+    user_messages = 0
+    assistant_messages = 0
+    unique_turn_ids: set[str] = set()
+
+    for rollout_path in sorted(sessions_root.rglob("*.jsonl"), reverse=True):
+        day = _session_day(rollout_path, sessions_root)
+        if day and day < cutoff:
+            continue
+
+        file_thread_id = _thread_id_from_rollout_path(rollout_path)
+
+        try:
+            with rollout_path.open("r", encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+
+                    if obj.get("type") == "session_meta":
+                        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                        candidate = payload.get("id") if payload else None
+                        if isinstance(candidate, str):
+                            file_thread_id = candidate
+                        continue
+
+                    if file_thread_id != thread_id:
+                        continue
+
+                    turn_context = obj.get("turn_context") if isinstance(obj.get("turn_context"), dict) else None
+                    turn_id = turn_context.get("turn_id") if turn_context else None
+                    if isinstance(turn_id, str) and turn_id:
+                        unique_turn_ids.add(turn_id)
+
+                    if obj.get("type") != "response_item":
+                        continue
+
+                    payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                    if not payload or payload.get("type") != "message":
+                        continue
+
+                    role = payload.get("role")
+                    if role not in {"user", "assistant"}:
+                        continue
+
+                    ts = _parse_dt(obj.get("timestamp"))
+                    date_key = ts.date().isoformat()
+                    day_bucket = per_day.setdefault(
+                        date_key,
+                        {
+                            "user_messages": 0,
+                            "assistant_messages": 0,
+                            "total_messages": 0,
+                        },
+                    )
+
+                    day_bucket["total_messages"] += 1
+                    if role == "user":
+                        day_bucket["user_messages"] += 1
+                        user_messages += 1
+                    else:
+                        day_bucket["assistant_messages"] += 1
+                        assistant_messages += 1
+        except OSError:
+            continue
+
+    total_messages = user_messages + assistant_messages
+    if total_messages == 0 and not unique_turn_ids:
+        return None
+
+    return {
+        "user_messages": user_messages,
+        "assistant_messages": assistant_messages,
+        "total_messages": total_messages,
+        "turn_context_count": len(unique_turn_ids),
+        "unique_turn_id_count": len(unique_turn_ids),
+        "daily": [
+            {
+                "date": day,
+                "user_messages": counts["user_messages"],
+                "assistant_messages": counts["assistant_messages"],
+                "total_messages": counts["total_messages"],
+            }
+            for day, counts in sorted(per_day.items())
+        ],
+    }
 
 
 def _to_int(value: object, default: int = 0) -> int:
@@ -411,6 +533,113 @@ def read_rollout_token_usage_map(
     return usage_by_thread
 
 
+def read_rollout_token_usage_daily(
+    codex_home: Path,
+    thread_ids: Iterable[str] | None = None,
+    max_age_days: int = 3650,
+) -> dict[tuple[str, str], dict[str, int]]:
+    sessions_root = codex_home / "sessions"
+    if not sessions_root.exists():
+        return {}
+
+    thread_filter = set(thread_ids) if thread_ids is not None else None
+    if thread_filter is not None and not thread_filter:
+        return {}
+
+    cutoff = datetime.now(timezone.utc).date() - timedelta(days=max_age_days)
+    events_by_thread: dict[str, list[tuple[datetime, dict[str, int]]]] = {}
+
+    for rollout_path in sorted(sessions_root.rglob("*.jsonl"), reverse=True):
+        day = _session_day(rollout_path, sessions_root)
+        if day and day < cutoff:
+            continue
+
+        file_thread_id = _thread_id_from_rollout_path(rollout_path)
+
+        try:
+            with rollout_path.open("r", encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+
+                    if obj.get("type") == "session_meta":
+                        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                        candidate = payload.get("id") if payload else None
+                        if isinstance(candidate, str):
+                            file_thread_id = candidate
+                        continue
+
+                    if obj.get("type") != "event_msg":
+                        continue
+
+                    event_payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                    if not event_payload or event_payload.get("type") != "token_count":
+                        continue
+
+                    info = event_payload.get("info") if isinstance(event_payload.get("info"), dict) else None
+                    if not info:
+                        continue
+
+                    usage_payload = info.get("total_token_usage") or info.get("last_token_usage")
+                    parsed = _normalize_token_usage(usage_payload)
+                    if parsed is None:
+                        continue
+
+                    if not file_thread_id:
+                        continue
+                    if thread_filter is not None and file_thread_id not in thread_filter:
+                        continue
+
+                    ts = _parse_dt(obj.get("timestamp"))
+                    events_by_thread.setdefault(file_thread_id, []).append((ts, parsed))
+        except OSError:
+            continue
+
+    usage_daily: dict[tuple[str, str], dict[str, int]] = {}
+    for thread_id, events in events_by_thread.items():
+        events.sort(key=lambda item: item[0])
+        previous: dict[str, int] | None = None
+
+        for ts, usage in events:
+            date_key = ts.date().isoformat()
+            key = (date_key, thread_id)
+            bucket = usage_daily.setdefault(
+                key,
+                {
+                    "total_tokens": 0,
+                    "input_tokens": 0,
+                    "cached_input_tokens": 0,
+                    "output_tokens": 0,
+                    "reasoning_output_tokens": 0,
+                },
+            )
+
+            if previous is None or usage["total_tokens"] < previous["total_tokens"]:
+                delta = usage
+            else:
+                delta = {
+                    "total_tokens": max(usage["total_tokens"] - previous["total_tokens"], 0),
+                    "input_tokens": max(usage["input_tokens"] - previous["input_tokens"], 0),
+                    "cached_input_tokens": max(usage["cached_input_tokens"] - previous["cached_input_tokens"], 0),
+                    "output_tokens": max(usage["output_tokens"] - previous["output_tokens"], 0),
+                    "reasoning_output_tokens": max(
+                        usage["reasoning_output_tokens"] - previous["reasoning_output_tokens"],
+                        0,
+                    ),
+                }
+
+            for field in bucket:
+                bucket[field] += delta[field]
+
+            previous = usage
+
+    return usage_daily
+
+
 def read_thread_token_usage_from_rollout(codex_home: Path, thread_id: str) -> dict[str, int] | None:
     if not thread_id:
         return None
@@ -427,14 +656,18 @@ def load_local_snapshot() -> dict:
     threads.extend(fallback_threads)
     thread_ids = {thread.thread_id for thread in threads}
     token_usage_by_thread = read_rollout_token_usage_map(codex_home, {thread.thread_id for thread in threads})
+    token_usage_daily_by_thread = read_rollout_token_usage_daily(codex_home, thread_ids=thread_ids)
     chat_turns_daily = read_rollout_chat_turns_daily(codex_home, thread_ids)
     log_daily = _read_logs_daily(logs_db)
+    has_logs_source = _has_logs_source(logs_db)
     prompt_chars_daily = _read_history_daily(codex_home / "history.jsonl")
 
     return {
         "threads": threads,
         "token_usage_by_thread": token_usage_by_thread,
+        "token_usage_daily_by_thread": token_usage_daily_by_thread,
         "chat_turns_daily": chat_turns_daily,
         "log_daily": log_daily,
+        "has_logs_source": has_logs_source,
         "prompt_chars_daily": prompt_chars_daily,
     }
