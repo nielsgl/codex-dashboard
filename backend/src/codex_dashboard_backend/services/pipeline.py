@@ -41,19 +41,6 @@ def _upsert_pricing(
         [pricing_snapshot_id, "https://openai.com/api/pricing/", captured_at, captured_at.date(), None, raw_hash, source_status],
     )
 
-    # Keep snapshot windows non-overlapping inside the same source tier.
-    con.execute(
-        """
-        UPDATE dim_pricing_snapshot
-        SET effective_to = ?
-        WHERE source_status = ?
-          AND pricing_snapshot_id <> ?
-          AND effective_to IS NULL
-          AND effective_from < ?
-        """,
-        [captured_at.date(), source_status, pricing_snapshot_id, captured_at.date()],
-    )
-
     for p in prices:
         con.execute(
             """
@@ -66,6 +53,73 @@ def _upsert_pricing(
               notes=excluded.notes
             """,
             [pricing_snapshot_id, p.model, p.input_per_1m, p.cached_input_per_1m, p.output_per_1m, p.notes],
+        )
+
+    _recompute_snapshot_windows(con, source_status)
+
+
+def _pricing_fingerprint(con: DuckDBPyConnection, pricing_snapshot_id: str) -> tuple[tuple[str, float, float, float], ...]:
+    rows = con.execute(
+        """
+        SELECT model,
+               COALESCE(input_per_1m, 0),
+               COALESCE(cached_input_per_1m, 0),
+               COALESCE(output_per_1m, 0)
+        FROM fact_model_pricing
+        WHERE pricing_snapshot_id = ?
+        ORDER BY model
+        """,
+        [pricing_snapshot_id],
+    ).fetchall()
+    return tuple((str(r[0]), float(r[1]), float(r[2]), float(r[3])) for r in rows)
+
+
+def _recompute_snapshot_windows(con: DuckDBPyConnection, source_status: str) -> None:
+    snapshots = con.execute(
+        """
+        SELECT pricing_snapshot_id, captured_at
+        FROM dim_pricing_snapshot
+        WHERE source_status = ?
+        ORDER BY captured_at ASC
+        """,
+        [source_status],
+    ).fetchall()
+    if not snapshots:
+        return
+
+    fingerprints = [
+        _pricing_fingerprint(con, str(row[0]))
+        for row in snapshots
+    ]
+
+    group_start = 0
+    current_fp = fingerprints[0]
+    for idx in range(1, len(snapshots)):
+        if fingerprints[idx] == current_fp:
+            continue
+
+        next_start_date = snapshots[idx][1].date()
+        for grouped_idx in range(group_start, idx):
+            con.execute(
+                """
+                UPDATE dim_pricing_snapshot
+                SET effective_from = ?, effective_to = ?
+                WHERE pricing_snapshot_id = ?
+                """,
+                [snapshots[grouped_idx][1].date(), next_start_date, snapshots[grouped_idx][0]],
+            )
+
+        group_start = idx
+        current_fp = fingerprints[idx]
+
+    for grouped_idx in range(group_start, len(snapshots)):
+        con.execute(
+            """
+            UPDATE dim_pricing_snapshot
+            SET effective_from = ?, effective_to = NULL
+            WHERE pricing_snapshot_id = ?
+            """,
+            [snapshots[grouped_idx][1].date(), snapshots[grouped_idx][0]],
         )
 
 
@@ -180,6 +234,71 @@ def _select_pricing_snapshot_for_date(con: DuckDBPyConnection, target_date: date
     return last[0] if last else None
 
 
+def _estimate_cost_for_tokens(
+    input_rate: float,
+    cached_rate: float,
+    output_rate: float,
+    tokens_total: float,
+    usage: dict[str, int] | None,
+) -> tuple[float, float, float]:
+    if usage:
+        total_input_tokens = float(usage.get("input_tokens", 0))
+        cached_input_tokens = float(usage.get("cached_input_tokens", 0))
+        output_tokens = float(usage.get("output_tokens", 0))
+        non_cached_input_tokens = max(total_input_tokens - cached_input_tokens, 0.0)
+
+        estimated_cost = (
+            (non_cached_input_tokens / 1_000_000.0 * input_rate)
+            + (cached_input_tokens / 1_000_000.0 * cached_rate)
+            + (output_tokens / 1_000_000.0 * output_rate)
+        )
+        return estimated_cost, total_input_tokens, output_tokens
+
+    usage_input_tokens = tokens_total * 0.65
+    usage_output_tokens = tokens_total * 0.35
+    estimated_cost = (usage_input_tokens / 1_000_000.0 * input_rate) + (usage_output_tokens / 1_000_000.0 * output_rate)
+    return estimated_cost, usage_input_tokens, usage_output_tokens
+
+
+def _rebuild_project_rollups(con: DuckDBPyConnection) -> None:
+    con.execute("DROP TABLE IF EXISTS tmp_rollup")
+    con.execute(
+        """
+        CREATE TEMP TABLE tmp_rollup AS
+        SELECT
+          u.date AS date,
+          u.project_id AS project_id,
+          SUM(CASE WHEN date_trunc('day', t.created_at) = u.date THEN 1 ELSE 0 END) AS threads_created,
+          COUNT(DISTINCT u.thread_id) AS threads_active,
+          SUM(u.tokens_total) AS tokens_total,
+          SUM(c.estimated_cost_usd) AS estimated_cost_usd,
+          SUM(COALESCE(c.reported_cost_usd, 0)) AS reported_cost_usd,
+          CASE WHEN SUM(u.message_events) = 0 THEN 0
+               ELSE CAST(SUM(u.error_events) AS DOUBLE) / CAST(SUM(u.message_events) AS DOUBLE)
+          END AS error_rate
+        FROM fact_thread_usage_daily u
+        JOIN dim_thread t ON t.thread_id = u.thread_id
+        LEFT JOIN fact_thread_cost_daily c ON c.thread_id = u.thread_id AND c.date = u.date
+        GROUP BY 1, 2
+        """
+    )
+
+    con.execute(
+        """
+        INSERT INTO fact_project_rollup_daily(date, project_id, threads_created, threads_active, tokens_total, estimated_cost_usd, reported_cost_usd, error_rate)
+        SELECT date, project_id, threads_created, threads_active, tokens_total, estimated_cost_usd, reported_cost_usd, error_rate
+        FROM tmp_rollup
+        ON CONFLICT(date, project_id) DO UPDATE SET
+          threads_created=excluded.threads_created,
+          threads_active=excluded.threads_active,
+          tokens_total=excluded.tokens_total,
+          estimated_cost_usd=excluded.estimated_cost_usd,
+          reported_cost_usd=excluded.reported_cost_usd,
+          error_rate=excluded.error_rate
+        """
+    )
+
+
 def _build_usage_and_cost(
     con: DuckDBPyConnection,
     threads: list[ThreadRow],
@@ -208,25 +327,13 @@ def _build_usage_and_cost(
         model_key = (t.model or "").lower()
         input_rate, cached_rate, output_rate = price_cache[selected_snapshot_id].get(model_key, (2.5, 0.25, 15.0))
 
-        if usage:
-            total_input_tokens = float(usage.get("input_tokens", 0))
-            cached_input_tokens = float(usage.get("cached_input_tokens", 0))
-            output_tokens = float(usage.get("output_tokens", 0))
-            # Bill non-cached input and cached input separately.
-            non_cached_input_tokens = max(total_input_tokens - cached_input_tokens, 0.0)
-
-            estimated_cost = (
-                (non_cached_input_tokens / 1_000_000.0 * input_rate)
-                + (cached_input_tokens / 1_000_000.0 * cached_rate)
-                + (output_tokens / 1_000_000.0 * output_rate)
-            )
-            usage_input_tokens = total_input_tokens
-            usage_output_tokens = output_tokens
-        else:
-            # deterministic fallback split when only total tokens are available
-            usage_input_tokens = t.tokens_used * 0.65
-            usage_output_tokens = t.tokens_used * 0.35
-            estimated_cost = (usage_input_tokens / 1_000_000.0 * input_rate) + (usage_output_tokens / 1_000_000.0 * output_rate)
+        estimated_cost, usage_input_tokens, usage_output_tokens = _estimate_cost_for_tokens(
+            input_rate,
+            cached_rate,
+            output_rate,
+            t.tokens_used,
+            usage,
+        )
 
         con.execute(
             """
@@ -270,41 +377,7 @@ def _build_usage_and_cost(
                         [usage_date, t.thread_id, t.project_id, estimated_cost, selected_snapshot_id, _now()],
         )
 
-    con.execute(
-        """
-        CREATE TEMP TABLE tmp_rollup AS
-        SELECT
-          u.date AS date,
-          u.project_id AS project_id,
-          SUM(CASE WHEN date_trunc('day', t.created_at) = u.date THEN 1 ELSE 0 END) AS threads_created,
-          COUNT(DISTINCT u.thread_id) AS threads_active,
-          SUM(u.tokens_total) AS tokens_total,
-          SUM(c.estimated_cost_usd) AS estimated_cost_usd,
-          SUM(COALESCE(c.reported_cost_usd, 0)) AS reported_cost_usd,
-          CASE WHEN SUM(u.message_events) = 0 THEN 0
-               ELSE CAST(SUM(u.error_events) AS DOUBLE) / CAST(SUM(u.message_events) AS DOUBLE)
-          END AS error_rate
-        FROM fact_thread_usage_daily u
-        JOIN dim_thread t ON t.thread_id = u.thread_id
-        LEFT JOIN fact_thread_cost_daily c ON c.thread_id = u.thread_id AND c.date = u.date
-        GROUP BY 1, 2
-        """
-    )
-
-    con.execute(
-        """
-        INSERT INTO fact_project_rollup_daily(date, project_id, threads_created, threads_active, tokens_total, estimated_cost_usd, reported_cost_usd, error_rate)
-        SELECT date, project_id, threads_created, threads_active, tokens_total, estimated_cost_usd, reported_cost_usd, error_rate
-        FROM tmp_rollup
-        ON CONFLICT(date, project_id) DO UPDATE SET
-          threads_created=excluded.threads_created,
-          threads_active=excluded.threads_active,
-          tokens_total=excluded.tokens_total,
-          estimated_cost_usd=excluded.estimated_cost_usd,
-          reported_cost_usd=excluded.reported_cost_usd,
-          error_rate=excluded.error_rate
-        """
-    )
+        _rebuild_project_rollups(con)
 
 
 class PipelineService:
@@ -407,6 +480,72 @@ class PipelineService:
             )
 
         return import_id
+
+    def run_cost_backfill(self) -> dict[str, int]:
+        ensure_db()
+        local = load_local_snapshot()
+        threads_by_id = {thread.thread_id: thread for thread in local["threads"]}
+        token_usage_by_thread: dict[str, dict[str, int]] = local.get("token_usage_by_thread") or {}
+
+        updated_rows = 0
+        with get_connection() as con:
+            usage_rows = con.execute(
+                """
+                SELECT date, thread_id, project_id, tokens_total, input_tokens, output_tokens
+                FROM fact_thread_usage_daily
+                ORDER BY date, thread_id
+                """
+            ).fetchall()
+
+            snapshot_price_cache: dict[str, dict[str, tuple[float, float, float]]] = {}
+            for usage_date, thread_id, project_id, tokens_total, input_tokens, output_tokens in usage_rows:
+                selected_snapshot_id = _select_pricing_snapshot_for_date(con, usage_date)
+                if not selected_snapshot_id:
+                    continue
+
+                if selected_snapshot_id not in snapshot_price_cache:
+                    snapshot_price_cache[selected_snapshot_id] = _load_prices(con, selected_snapshot_id)
+
+                thread = threads_by_id.get(thread_id)
+                model_key = (thread.model if thread and thread.model else "").lower()
+                input_rate, cached_rate, output_rate = snapshot_price_cache[selected_snapshot_id].get(model_key, (2.5, 0.25, 15.0))
+
+                usage: dict[str, int] | None = None
+                if thread and thread.updated_at.date() == usage_date and thread_id in token_usage_by_thread:
+                    usage = token_usage_by_thread[thread_id]
+                elif input_tokens is not None and output_tokens is not None:
+                    usage = {
+                        "total_tokens": int(tokens_total or 0),
+                        "input_tokens": int(input_tokens or 0),
+                        "cached_input_tokens": 0,
+                        "output_tokens": int(output_tokens or 0),
+                        "reasoning_output_tokens": 0,
+                    }
+
+                estimated_cost, _, _ = _estimate_cost_for_tokens(
+                    input_rate,
+                    cached_rate,
+                    output_rate,
+                    float(tokens_total or 0),
+                    usage,
+                )
+
+                con.execute(
+                    """
+                    INSERT INTO fact_thread_cost_daily(date, thread_id, project_id, estimated_cost_usd, reported_cost_usd, cost_confidence, pricing_snapshot_id, computed_at)
+                    VALUES (?, ?, ?, ?, NULL, 'estimated', ?, ?)
+                    ON CONFLICT(date, thread_id) DO UPDATE SET
+                      estimated_cost_usd=excluded.estimated_cost_usd,
+                      pricing_snapshot_id=excluded.pricing_snapshot_id,
+                      computed_at=excluded.computed_at
+                    """,
+                    [usage_date, thread_id, project_id, estimated_cost, selected_snapshot_id, _now()],
+                )
+                updated_rows += 1
+
+            _rebuild_project_rollups(con)
+
+        return {"rows_updated": updated_rows}
 
 
 pipeline_service = PipelineService()

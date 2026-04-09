@@ -4,7 +4,8 @@ import duckdb
 
 from codex_dashboard_backend.db import SCHEMA_SQL
 from codex_dashboard_backend.ingest.local import ThreadRow
-from codex_dashboard_backend.services.pipeline import _build_usage_and_cost, _upsert_threads
+from codex_dashboard_backend.ingest.pricing import ModelPrice
+from codex_dashboard_backend.services.pipeline import _build_usage_and_cost, _select_pricing_snapshot_for_date, _upsert_pricing, _upsert_threads
 
 
 def _thread_row(*, thread_id: str, model: str | None, title: str, updated_at: datetime) -> ThreadRow:
@@ -128,3 +129,78 @@ def test_build_usage_and_cost_uses_cached_input_pricing_when_token_breakdown_pre
 
     assert usage_row == (20006.0, 66.0)
     assert abs(estimated_cost - 0.0304913) < 1e-9
+
+
+def test_upsert_pricing_sets_effective_window_on_actual_rate_change(tmp_path):
+    db_path = tmp_path / 'analytics.duckdb'
+    con = duckdb.connect(str(db_path))
+    con.execute(SCHEMA_SQL)
+
+    _upsert_pricing(
+        con,
+        'pricing-live-1',
+        datetime(2026, 4, 1, 9, 0, 0, tzinfo=timezone.utc),
+        'h1',
+        [ModelPrice(model='gpt-5.3-codex', input_per_1m=1.75, cached_input_per_1m=0.175, output_per_1m=14.0)],
+        'live',
+    )
+    _upsert_pricing(
+        con,
+        'pricing-live-2',
+        datetime(2026, 4, 2, 9, 0, 0, tzinfo=timezone.utc),
+        'h2',
+        [ModelPrice(model='gpt-5.3-codex', input_per_1m=1.75, cached_input_per_1m=0.175, output_per_1m=14.0)],
+        'live',
+    )
+    _upsert_pricing(
+        con,
+        'pricing-live-3',
+        datetime(2026, 4, 3, 9, 0, 0, tzinfo=timezone.utc),
+        'h3',
+        [ModelPrice(model='gpt-5.3-codex', input_per_1m=1.90, cached_input_per_1m=0.190, output_per_1m=15.0)],
+        'live',
+    )
+
+    rows = con.execute(
+        """
+        SELECT pricing_snapshot_id, effective_from, effective_to
+        FROM dim_pricing_snapshot
+        ORDER BY captured_at
+        """
+    ).fetchall()
+    con.close()
+
+    assert str(rows[0][1]) == '2026-04-01'
+    assert str(rows[0][2]) == '2026-04-03'
+    assert str(rows[1][1]) == '2026-04-02'
+    assert str(rows[1][2]) == '2026-04-03'
+    assert str(rows[2][1]) == '2026-04-03'
+    assert rows[2][2] is None
+
+
+def test_select_pricing_snapshot_for_date_prefers_live_over_fallback(tmp_path):
+    db_path = tmp_path / 'analytics.duckdb'
+    con = duckdb.connect(str(db_path))
+    con.execute(SCHEMA_SQL)
+
+    _upsert_pricing(
+        con,
+        'pricing-fallback-1',
+        datetime(2026, 4, 1, 8, 0, 0, tzinfo=timezone.utc),
+        'fallback',
+        [ModelPrice(model='gpt-5.3-codex', input_per_1m=1.75, cached_input_per_1m=0.175, output_per_1m=14.0)],
+        'fallback',
+    )
+    _upsert_pricing(
+        con,
+        'pricing-live-1',
+        datetime(2026, 4, 1, 9, 0, 0, tzinfo=timezone.utc),
+        'h1',
+        [ModelPrice(model='gpt-5.3-codex', input_per_1m=1.75, cached_input_per_1m=0.175, output_per_1m=14.0)],
+        'live',
+    )
+
+    selected = _select_pricing_snapshot_for_date(con, datetime(2026, 4, 1, tzinfo=timezone.utc).date())
+    con.close()
+
+    assert selected == 'pricing-live-1'

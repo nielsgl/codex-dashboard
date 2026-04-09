@@ -472,3 +472,9 @@ def pricing_model_timeline(model: str):
             for r in rows
         ],
     }
+
+
+@router.post("/pricing/backfill")
+def pricing_backfill() -> dict:
+    result = pipeline_service.run_cost_backfill()
+    return {"status": "success", **result}
