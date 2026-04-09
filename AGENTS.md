@@ -66,6 +66,9 @@ Docs:
 
 ## Commit & Pull Request Guidelines
 Use very small, atomic commits only: one logical change per commit, no mixed concerns.
+- These rules are mandatory for all commit requests, including requests like "commit everything".
+- Do not create checkpoint/squash-style commits unless the user explicitly asks to override this policy.
+- If a user request conflicts with this policy, do not proceed directly; first propose an atomic commit split and wait for confirmation.
 
 Commit format is mandatory: Commitizen style + scope + gitmoji.
 - Pattern: `<gitmoji> <type>(<scope>): <subject>`
