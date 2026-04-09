@@ -147,22 +147,27 @@ def timeseries(
 def projects() -> dict:
     ensure_db()
     with get_connection() as con:
-        rows = con.execute(
-            """
-            SELECT p.project_id, p.project_name, p.cwd_normalized,
-                   COALESCE(SUM(r.tokens_total), 0) AS tokens_total,
-                     COALESCE(SUM(r.log_events_total), 0) AS log_events_total,
-                     COALESCE(SUM(r.chat_turn_events_total), 0) AS chat_turn_events_total,
-                   COALESCE(SUM(r.estimated_cost_usd), 0) AS estimated_cost,
-                   COALESCE(SUM(r.reported_cost_usd), 0) AS reported_cost,
-                   COALESCE(SUM(r.threads_active), 0) AS threads_active,
-                   COALESCE(AVG(r.error_rate), 0) AS error_rate
-            FROM dim_project p
-            LEFT JOIN fact_project_rollup_daily r ON r.project_id = p.project_id
-            GROUP BY 1,2,3
-            ORDER BY estimated_cost DESC
-            """
-        ).fetchall()
+                rows = con.execute(
+                    """
+                    SELECT p.project_id, p.project_name, p.cwd_normalized,
+                           COALESCE(SUM(r.tokens_total), 0) AS tokens_total,
+                           COALESCE(SUM(r.log_events_total), 0) AS log_events_total,
+                           COALESCE(SUM(r.chat_turn_events_total), 0) AS chat_turn_events_total,
+                           COALESCE(SUM(r.estimated_cost_usd), 0) AS estimated_cost,
+                           COALESCE(SUM(r.reported_cost_usd), 0) AS reported_cost,
+                           COALESCE(t.threads_active, 0) AS threads_active,
+                           COALESCE(AVG(r.error_rate), 0) AS error_rate
+                    FROM dim_project p
+                    LEFT JOIN fact_project_rollup_daily r ON r.project_id = p.project_id
+                    LEFT JOIN (
+                        SELECT project_id, COUNT(DISTINCT thread_id) AS threads_active
+                        FROM fact_thread_usage_daily
+                        GROUP BY project_id
+                    ) t ON t.project_id = p.project_id
+                    GROUP BY p.project_id, p.project_name, p.cwd_normalized, t.threads_active
+                    ORDER BY estimated_cost DESC
+                    """
+                ).fetchall()
 
     items = [
         {
