@@ -71,6 +71,8 @@ def kpis(
             SELECT
               COUNT(DISTINCT thread_id) AS total_threads,
               SUM(tokens_total) AS total_tokens,
+                            SUM(message_events) AS total_log_events,
+                            SUM(chat_turn_events) AS total_chat_turn_events,
               SUM(estimated_cost_usd) AS estimated_cost,
               SUM(COALESCE(reported_cost_usd, 0)) AS reported_cost,
               SUM(COALESCE(reported_cost_usd, estimated_cost_usd)) AS reconciled_cost
@@ -84,9 +86,11 @@ def kpis(
     return {
         "total_threads": int(row[0] or 0),
         "total_tokens": float(row[1] or 0),
-        "estimated_cost_usd": float(row[2] or 0),
-        "reported_cost_usd": float(row[3] or 0),
-        "reconciled_cost_usd": float(row[4] or 0),
+        "total_log_events": int(row[2] or 0),
+        "total_chat_turn_events": int(row[3] or 0),
+        "estimated_cost_usd": float(row[4] or 0),
+        "reported_cost_usd": float(row[5] or 0),
+        "reconciled_cost_usd": float(row[6] or 0),
     }
 
 
@@ -147,6 +151,8 @@ def projects() -> dict:
             """
             SELECT p.project_id, p.project_name, p.cwd_normalized,
                    COALESCE(SUM(r.tokens_total), 0) AS tokens_total,
+                     COALESCE(SUM(r.log_events_total), 0) AS log_events_total,
+                     COALESCE(SUM(r.chat_turn_events_total), 0) AS chat_turn_events_total,
                    COALESCE(SUM(r.estimated_cost_usd), 0) AS estimated_cost,
                    COALESCE(SUM(r.reported_cost_usd), 0) AS reported_cost,
                    COALESCE(SUM(r.threads_active), 0) AS threads_active,
@@ -164,10 +170,12 @@ def projects() -> dict:
             "project_name": r[1],
             "cwd_normalized": r[2],
             "tokens_total": float(r[3] or 0),
-            "estimated_cost_usd": float(r[4] or 0),
-            "reported_cost_usd": float(r[5] or 0),
-            "threads_active": int(r[6] or 0),
-            "error_rate": float(r[7] or 0),
+            "log_events_total": int(r[4] or 0),
+            "chat_turn_events_total": int(r[5] or 0),
+            "estimated_cost_usd": float(r[6] or 0),
+            "reported_cost_usd": float(r[7] or 0),
+            "threads_active": int(r[8] or 0),
+            "error_rate": float(r[9] or 0),
         }
         for r in rows
     ]
@@ -252,6 +260,7 @@ def thread_detail(thread_id: str):
             SELECT u.date,
                    u.tokens_total,
                    u.message_events,
+                     u.chat_turn_events,
                    u.error_events,
                    u.warn_events,
                    c.estimated_cost_usd,
@@ -287,12 +296,13 @@ def thread_detail(thread_id: str):
                 "date": str(r[0]),
                 "tokens_total": float(r[1] or 0),
                 "message_events": int(r[2] or 0),
-                "error_events": int(r[3] or 0),
-                "warn_events": int(r[4] or 0),
-                "estimated_cost_usd": float(r[5] or 0),
-                "reported_cost_usd": float(r[6] or 0),
-                "cost_confidence": r[7] or "estimated",
-                "pricing_snapshot_id": r[8],
+                "chat_turn_events": int(r[3] or 0),
+                "error_events": int(r[4] or 0),
+                "warn_events": int(r[5] or 0),
+                "estimated_cost_usd": float(r[6] or 0),
+                "reported_cost_usd": float(r[7] or 0),
+                "cost_confidence": r[8] or "estimated",
+                "pricing_snapshot_id": r[9],
             }
             for r in ts
         ],

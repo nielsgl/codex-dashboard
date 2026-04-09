@@ -271,6 +271,8 @@ def _rebuild_project_rollups(con: DuckDBPyConnection) -> None:
           SUM(CASE WHEN date_trunc('day', t.created_at) = u.date THEN 1 ELSE 0 END) AS threads_created,
           COUNT(DISTINCT u.thread_id) AS threads_active,
           SUM(u.tokens_total) AS tokens_total,
+                    SUM(COALESCE(u.message_events, 0)) AS log_events_total,
+                    SUM(COALESCE(u.chat_turn_events, 0)) AS chat_turn_events_total,
           SUM(c.estimated_cost_usd) AS estimated_cost_usd,
           SUM(COALESCE(c.reported_cost_usd, 0)) AS reported_cost_usd,
           CASE WHEN SUM(u.message_events) = 0 THEN 0
@@ -285,13 +287,15 @@ def _rebuild_project_rollups(con: DuckDBPyConnection) -> None:
 
     con.execute(
         """
-        INSERT INTO fact_project_rollup_daily(date, project_id, threads_created, threads_active, tokens_total, estimated_cost_usd, reported_cost_usd, error_rate)
-        SELECT date, project_id, threads_created, threads_active, tokens_total, estimated_cost_usd, reported_cost_usd, error_rate
+                INSERT INTO fact_project_rollup_daily(date, project_id, threads_created, threads_active, tokens_total, log_events_total, chat_turn_events_total, estimated_cost_usd, reported_cost_usd, error_rate)
+                SELECT date, project_id, threads_created, threads_active, tokens_total, log_events_total, chat_turn_events_total, estimated_cost_usd, reported_cost_usd, error_rate
         FROM tmp_rollup
         ON CONFLICT(date, project_id) DO UPDATE SET
           threads_created=excluded.threads_created,
           threads_active=excluded.threads_active,
           tokens_total=excluded.tokens_total,
+                    log_events_total=excluded.log_events_total,
+                    chat_turn_events_total=excluded.chat_turn_events_total,
           estimated_cost_usd=excluded.estimated_cost_usd,
           reported_cost_usd=excluded.reported_cost_usd,
           error_rate=excluded.error_rate
@@ -303,6 +307,7 @@ def _build_usage_and_cost(
     con: DuckDBPyConnection,
     threads: list[ThreadRow],
     log_daily: dict[tuple[str, str], dict],
+    chat_turns_daily: dict[tuple[str, str], int],
     prompt_chars_daily: dict[str, int],
     pricing_snapshot_id: str,
     token_usage_by_thread: dict[str, dict[str, int]] | None = None,
@@ -315,6 +320,7 @@ def _build_usage_and_cost(
         log = log_daily.get((usage_date, t.thread_id), {"message_events": 0, "error_events": 0, "warn_events": 0})
 
         usage = token_usage_by_thread.get(t.thread_id) if token_usage_by_thread else None
+        chat_turn_events = int(chat_turns_daily.get((usage_date, t.thread_id), 0))
 
         selected_snapshot_id = snapshot_for_date_cache.get(usage_date)
         if not selected_snapshot_id:
@@ -337,8 +343,8 @@ def _build_usage_and_cost(
 
         con.execute(
             """
-            INSERT INTO fact_thread_usage_daily(date, thread_id, project_id, tokens_total, input_tokens, output_tokens, prompt_chars_est, message_events, error_events, warn_events)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO fact_thread_usage_daily(date, thread_id, project_id, tokens_total, input_tokens, output_tokens, prompt_chars_est, message_events, chat_turn_events, error_events, warn_events)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(date, thread_id) DO UPDATE SET
               project_id=excluded.project_id,
               tokens_total=excluded.tokens_total,
@@ -346,6 +352,7 @@ def _build_usage_and_cost(
               output_tokens=excluded.output_tokens,
               prompt_chars_est=excluded.prompt_chars_est,
               message_events=excluded.message_events,
+                            chat_turn_events=excluded.chat_turn_events,
               error_events=excluded.error_events,
               warn_events=excluded.warn_events
             """,
@@ -358,6 +365,7 @@ def _build_usage_and_cost(
                 usage_output_tokens,
                 float(prompt_chars_daily.get(usage_date, 0)),
                 log["message_events"],
+                chat_turn_events,
                 log["error_events"],
                 log["warn_events"],
             ],
@@ -377,7 +385,7 @@ def _build_usage_and_cost(
                         [usage_date, t.thread_id, t.project_id, estimated_cost, selected_snapshot_id, _now()],
         )
 
-        _rebuild_project_rollups(con)
+    _rebuild_project_rollups(con)
 
 
 class PipelineService:
@@ -403,6 +411,7 @@ class PipelineService:
                     con,
                     local["threads"],
                     local["log_daily"],
+                    local.get("chat_turns_daily") or {},
                     local["prompt_chars_daily"],
                     snapshot_id,
                     local.get("token_usage_by_thread"),

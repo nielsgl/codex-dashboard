@@ -105,6 +105,7 @@ def test_build_usage_and_cost_uses_cached_input_pricing_when_token_breakdown_pre
         [thread],
         {},
         {},
+        {},
         snapshot_id,
         token_usage_by_thread={
             thread_id: {

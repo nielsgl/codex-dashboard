@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS fact_thread_usage_daily (
   output_tokens DOUBLE,
   prompt_chars_est DOUBLE,
   message_events BIGINT,
+  chat_turn_events BIGINT,
   error_events BIGINT,
   warn_events BIGINT,
   PRIMARY KEY (date, thread_id)
@@ -63,6 +64,8 @@ CREATE TABLE IF NOT EXISTS fact_project_rollup_daily (
   threads_created BIGINT,
   threads_active BIGINT,
   tokens_total DOUBLE,
+  log_events_total BIGINT,
+  chat_turn_events_total BIGINT,
   estimated_cost_usd DOUBLE,
   reported_cost_usd DOUBLE,
   error_rate DOUBLE,
@@ -135,6 +138,15 @@ def _ensure_compatible_schema(con: duckdb.DuckDBPyConnection) -> None:
 
     if not _has_column(con, "fact_thread_cost_daily", "computed_at"):
         con.execute("ALTER TABLE fact_thread_cost_daily ADD COLUMN computed_at TIMESTAMP")
+
+    if not _has_column(con, "fact_thread_usage_daily", "chat_turn_events"):
+      con.execute("ALTER TABLE fact_thread_usage_daily ADD COLUMN chat_turn_events BIGINT")
+
+    if not _has_column(con, "fact_project_rollup_daily", "log_events_total"):
+      con.execute("ALTER TABLE fact_project_rollup_daily ADD COLUMN log_events_total BIGINT")
+
+    if not _has_column(con, "fact_project_rollup_daily", "chat_turn_events_total"):
+      con.execute("ALTER TABLE fact_project_rollup_daily ADD COLUMN chat_turn_events_total BIGINT")
 
 
 @contextmanager

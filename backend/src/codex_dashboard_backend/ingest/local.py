@@ -239,6 +239,68 @@ def _read_history_daily(path: Path) -> Dict[str, int]:
     return counts
 
 
+def read_rollout_chat_turns_daily(
+    codex_home: Path,
+    thread_ids: Iterable[str] | None = None,
+    max_age_days: int = 3650,
+) -> Dict[tuple[str, str], int]:
+    sessions_root = codex_home / "sessions"
+    if not sessions_root.exists():
+        return {}
+
+    thread_filter = set(thread_ids) if thread_ids is not None else None
+    cutoff = datetime.now(timezone.utc).date() - timedelta(days=max_age_days)
+    counts: Dict[tuple[str, str], int] = {}
+
+    for rollout_path in sorted(sessions_root.rglob("*.jsonl"), reverse=True):
+        day = _session_day(rollout_path, sessions_root)
+        if day and day < cutoff:
+            continue
+
+        file_thread_id = _thread_id_from_rollout_path(rollout_path)
+        try:
+            with rollout_path.open("r", encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+
+                    if obj.get("type") == "session_meta":
+                        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                        candidate = payload.get("id") if payload else None
+                        if isinstance(candidate, str):
+                            file_thread_id = candidate
+                        continue
+
+                    if obj.get("type") != "response_item":
+                        continue
+
+                    payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                    if not payload or payload.get("type") != "message":
+                        continue
+
+                    role = payload.get("role")
+                    if role not in {"user", "assistant"}:
+                        continue
+
+                    if not file_thread_id:
+                        continue
+                    if thread_filter is not None and file_thread_id not in thread_filter:
+                        continue
+
+                    ts = _parse_dt(obj.get("timestamp"))
+                    date_key = ts.date().isoformat()
+                    key = (date_key, file_thread_id)
+                    counts[key] = counts.get(key, 0) + 1
+        except OSError:
+            continue
+
+    return counts
+
+
 def _to_int(value: object, default: int = 0) -> int:
     try:
         return int(value)  # type: ignore[arg-type]
@@ -363,13 +425,16 @@ def load_local_snapshot() -> dict:
     threads = _read_state_threads(state_db)
     fallback_threads = _read_session_rollout_threads(codex_home, {thread.thread_id for thread in threads})
     threads.extend(fallback_threads)
+    thread_ids = {thread.thread_id for thread in threads}
     token_usage_by_thread = read_rollout_token_usage_map(codex_home, {thread.thread_id for thread in threads})
+    chat_turns_daily = read_rollout_chat_turns_daily(codex_home, thread_ids)
     log_daily = _read_logs_daily(logs_db)
     prompt_chars_daily = _read_history_daily(codex_home / "history.jsonl")
 
     return {
         "threads": threads,
         "token_usage_by_thread": token_usage_by_thread,
+        "chat_turns_daily": chat_turns_daily,
         "log_daily": log_daily,
         "prompt_chars_daily": prompt_chars_daily,
     }
