@@ -48,40 +48,69 @@ def kpis(
     from_date: Optional[date] = Query(None, alias="from"),
     to_date: Optional[date] = Query(None, alias="to"),
     project: Optional[str] = None,
+    include_silent: bool = Query(True, alias="include_silent"),
 ) -> dict:
     ensure_db()
+    date_field = "date" if include_silent else "u.date"
+    project_field = "project_id" if include_silent else "u.project_id"
     filters = ["1=1"]
     params: list = []
 
     if from_date:
-        filters.append("date >= ?")
+        filters.append(f"{date_field} >= ?")
         params.append(from_date)
     if to_date:
-        filters.append("date <= ?")
+        filters.append(f"{date_field} <= ?")
         params.append(to_date)
     if project:
-        filters.append("project_id = ?")
+        filters.append(f"{project_field} = ?")
         params.append(project)
 
     where = " AND ".join(filters)
 
     with get_connection() as con:
-        row = con.execute(
-            f"""
-            SELECT
-              COUNT(DISTINCT thread_id) AS total_threads,
-              SUM(tokens_total) AS total_tokens,
-                            SUM(message_events) AS total_log_events,
-                            SUM(chat_turn_events) AS total_chat_turn_events,
-              SUM(estimated_cost_usd) AS estimated_cost,
-              SUM(COALESCE(reported_cost_usd, 0)) AS reported_cost,
-              SUM(COALESCE(reported_cost_usd, estimated_cost_usd)) AS reconciled_cost
-            FROM fact_thread_cost_daily c
-            JOIN fact_thread_usage_daily u USING(date, thread_id, project_id)
-            WHERE {where}
-            """,
-            params,
-        ).fetchone()
+        if include_silent:
+            row = con.execute(
+                f"""
+                SELECT
+                  COUNT(DISTINCT thread_id) AS total_threads,
+                  SUM(tokens_total) AS total_tokens,
+                  SUM(message_events) AS total_log_events,
+                  SUM(chat_turn_events) AS total_chat_turn_events,
+                  SUM(estimated_cost_usd) AS estimated_cost,
+                  SUM(COALESCE(reported_cost_usd, 0)) AS reported_cost,
+                  SUM(COALESCE(reported_cost_usd, estimated_cost_usd)) AS reconciled_cost
+                FROM fact_thread_cost_daily c
+                JOIN fact_thread_usage_daily u USING(date, thread_id, project_id)
+                WHERE {where}
+                """,
+                params,
+            ).fetchone()
+        else:
+            row = con.execute(
+                f"""
+                WITH active_threads AS (
+                  SELECT thread_id
+                  FROM fact_thread_usage_daily
+                  GROUP BY thread_id
+                  HAVING SUM(COALESCE(message_events, 0)) > 0
+                     OR SUM(COALESCE(chat_turn_events, 0)) > 0
+                )
+                SELECT
+                  COUNT(DISTINCT u.thread_id) AS total_threads,
+                  SUM(u.tokens_total) AS total_tokens,
+                  SUM(u.message_events) AS total_log_events,
+                  SUM(u.chat_turn_events) AS total_chat_turn_events,
+                  SUM(c.estimated_cost_usd) AS estimated_cost,
+                  SUM(COALESCE(c.reported_cost_usd, 0)) AS reported_cost,
+                  SUM(COALESCE(c.reported_cost_usd, c.estimated_cost_usd)) AS reconciled_cost
+                FROM fact_thread_usage_daily u
+                JOIN active_threads a ON a.thread_id = u.thread_id
+                LEFT JOIN fact_thread_cost_daily c ON c.thread_id = u.thread_id AND c.date = u.date
+                WHERE {where}
+                """,
+                params,
+            ).fetchone()
 
     return {
         "total_threads": int(row[0] or 0),
@@ -101,6 +130,7 @@ def timeseries(
     from_date: Optional[date] = Query(None, alias="from"),
     to_date: Optional[date] = Query(None, alias="to"),
     project: Optional[str] = None,
+    include_silent: bool = Query(True, alias="include_silent"),
 ) -> dict:
     ensure_db()
     metric_sql = {
@@ -112,29 +142,60 @@ def timeseries(
 
     bucket = {"day": "date", "week": "date_trunc('week', date)", "month": "date_trunc('month', date)"}[grain]
 
+    date_field = "date" if include_silent else "u.date"
+    project_field = "project_id" if include_silent else "u.project_id"
     filters = ["1=1"]
     params: list = []
     if from_date:
-        filters.append("date >= ?")
+        filters.append(f"{date_field} >= ?")
         params.append(from_date)
     if to_date:
-        filters.append("date <= ?")
+        filters.append(f"{date_field} <= ?")
         params.append(to_date)
     if project:
-        filters.append("project_id = ?")
+        filters.append(f"{project_field} = ?")
         params.append(project)
 
     with get_connection() as con:
-        rows = con.execute(
-            f"""
-            SELECT {bucket} AS bucket, {metric_sql} AS value
-            FROM fact_project_rollup_daily
-            WHERE {' AND '.join(filters)}
-            GROUP BY 1
-            ORDER BY 1
-            """,
-            params,
-        ).fetchall()
+        if include_silent:
+            rows = con.execute(
+                f"""
+                SELECT {bucket} AS bucket, {metric_sql} AS value
+                FROM fact_project_rollup_daily
+                WHERE {' AND '.join(filters)}
+                GROUP BY 1
+                ORDER BY 1
+                """,
+                params,
+            ).fetchall()
+        else:
+            filtered_metric_sql = {
+                "tokens": "SUM(u.tokens_total)",
+                "estimated_cost": "SUM(COALESCE(c.estimated_cost_usd, 0))",
+                "reported_cost": "SUM(COALESCE(c.reported_cost_usd, 0))",
+                "error_rate": "CASE WHEN SUM(u.message_events) = 0 THEN 0 "
+                "ELSE CAST(SUM(u.error_events) AS DOUBLE) / CAST(SUM(u.message_events) AS DOUBLE) END",
+            }[metric]
+            filtered_bucket = {"day": "u.date", "week": "date_trunc('week', u.date)", "month": "date_trunc('month', u.date)"}[grain]
+            rows = con.execute(
+                f"""
+                WITH active_threads AS (
+                  SELECT thread_id
+                  FROM fact_thread_usage_daily
+                  GROUP BY thread_id
+                  HAVING SUM(COALESCE(message_events, 0)) > 0
+                     OR SUM(COALESCE(chat_turn_events, 0)) > 0
+                )
+                SELECT {filtered_bucket} AS bucket, {filtered_metric_sql} AS value
+                FROM fact_thread_usage_daily u
+                JOIN active_threads a ON a.thread_id = u.thread_id
+                LEFT JOIN fact_thread_cost_daily c ON c.thread_id = u.thread_id AND c.date = u.date
+                WHERE {' AND '.join(filters)}
+                GROUP BY 1
+                ORDER BY 1
+                """,
+                params,
+            ).fetchall()
 
     return {
         "metric": metric,
@@ -144,32 +205,65 @@ def timeseries(
 
 
 @router.get("/projects")
-def projects() -> dict:
+def projects(include_silent: bool = Query(True, alias="include_silent")) -> dict:
     ensure_db()
     with get_connection() as con:
-                rows = con.execute(
-                    """
-                    SELECT p.project_id, p.project_name, p.cwd_normalized,
-                           COALESCE(SUM(r.tokens_total), 0) AS tokens_total,
-                           COALESCE(SUM(r.log_events_total), 0) AS log_events_total,
-                           COALESCE(SUM(r.chat_turn_events_total), 0) AS chat_turn_events_total,
-                           COALESCE(SUM(r.estimated_cost_usd), 0) AS estimated_cost,
-                           COALESCE(SUM(r.reported_cost_usd), 0) AS reported_cost,
-                           COALESCE(t.threads_active, 0) AS threads_active,
-                           COALESCE(AVG(r.error_rate), 0) AS error_rate
-                    FROM dim_project p
-                    LEFT JOIN fact_project_rollup_daily r ON r.project_id = p.project_id
-                    LEFT JOIN (
-                        SELECT project_id, COUNT(DISTINCT thread_id) AS threads_active
-                        FROM fact_thread_usage_daily
-                        GROUP BY project_id
-                    ) t ON t.project_id = p.project_id
-                    GROUP BY p.project_id, p.project_name, p.cwd_normalized, t.threads_active
-                    ORDER BY estimated_cost DESC
-                    """
-                ).fetchall()
+        if include_silent:
+            rows = con.execute(
+                """
+                SELECT p.project_id, p.project_name, p.cwd_normalized,
+                       COALESCE(SUM(r.tokens_total), 0) AS tokens_total,
+                       COALESCE(SUM(r.log_events_total), 0) AS log_events_total,
+                       COALESCE(SUM(r.chat_turn_events_total), 0) AS chat_turn_events_total,
+                       COALESCE(SUM(r.estimated_cost_usd), 0) AS estimated_cost,
+                       COALESCE(SUM(r.reported_cost_usd), 0) AS reported_cost,
+                       COALESCE(t.threads_active, 0) AS threads_active,
+                       COALESCE(AVG(r.error_rate), 0) AS error_rate
+                FROM dim_project p
+                LEFT JOIN fact_project_rollup_daily r ON r.project_id = p.project_id
+                LEFT JOIN (
+                    SELECT project_id, COUNT(DISTINCT thread_id) AS threads_active
+                    FROM fact_thread_usage_daily
+                    GROUP BY project_id
+                ) t ON t.project_id = p.project_id
+                GROUP BY p.project_id, p.project_name, p.cwd_normalized, t.threads_active
+                ORDER BY estimated_cost DESC
+                """
+            ).fetchall()
+        else:
+            rows = con.execute(
+                """
+                WITH active_threads AS (
+                  SELECT thread_id
+                  FROM fact_thread_usage_daily
+                  GROUP BY thread_id
+                  HAVING SUM(COALESCE(message_events, 0)) > 0
+                     OR SUM(COALESCE(chat_turn_events, 0)) > 0
+                ),
+                filtered_usage AS (
+                  SELECT u.*
+                  FROM fact_thread_usage_daily u
+                  JOIN active_threads a ON a.thread_id = u.thread_id
+                )
+                SELECT p.project_id, p.project_name, p.cwd_normalized,
+                       COALESCE(SUM(u.tokens_total), 0) AS tokens_total,
+                       COALESCE(SUM(u.message_events), 0) AS log_events_total,
+                       COALESCE(SUM(u.chat_turn_events), 0) AS chat_turn_events_total,
+                       COALESCE(SUM(c.estimated_cost_usd), 0) AS estimated_cost,
+                       COALESCE(SUM(c.reported_cost_usd), 0) AS reported_cost,
+                       COALESCE(COUNT(DISTINCT u.thread_id), 0) AS threads_active,
+                       CASE WHEN SUM(u.message_events) = 0 THEN 0
+                            ELSE CAST(SUM(u.error_events) AS DOUBLE) / CAST(SUM(u.message_events) AS DOUBLE)
+                       END AS error_rate
+                FROM dim_project p
+                LEFT JOIN filtered_usage u ON u.project_id = p.project_id
+                LEFT JOIN fact_thread_cost_daily c ON c.thread_id = u.thread_id AND c.date = u.date
+                GROUP BY p.project_id, p.project_name, p.cwd_normalized
+                ORDER BY estimated_cost DESC
+                """
+            ).fetchall()
 
-    items = [
+    worktrees = [
         {
             "project_id": r[0],
             "project_name": r[1],
@@ -184,7 +278,206 @@ def projects() -> dict:
         }
         for r in rows
     ]
+
+    grouped: dict[str, dict] = {}
+    for item in worktrees:
+        name = item["project_name"] or "unknown"
+        entry = grouped.get(name)
+        if not entry:
+            grouped[name] = {
+                "project_name": name,
+                "tokens_total": 0.0,
+                "log_events_total": 0,
+                "chat_turn_events_total": 0,
+                "estimated_cost_usd": 0.0,
+                "reported_cost_usd": 0.0,
+                "threads_active": 0,
+                "error_rate": 0.0,
+                "worktrees": [],
+            }
+            entry = grouped[name]
+
+        entry["tokens_total"] += item["tokens_total"]
+        entry["log_events_total"] += item["log_events_total"]
+        entry["chat_turn_events_total"] += item["chat_turn_events_total"]
+        entry["estimated_cost_usd"] += item["estimated_cost_usd"]
+        entry["reported_cost_usd"] += item["reported_cost_usd"]
+        entry["threads_active"] += item["threads_active"]
+        entry["worktrees"].append(item)
+
+    for entry in grouped.values():
+        log_events = entry["log_events_total"]
+        if log_events > 0:
+            weighted_error = 0.0
+            for tree in entry["worktrees"]:
+                weighted_error += float(tree["error_rate"] or 0) * float(tree["log_events_total"] or 0)
+            entry["error_rate"] = weighted_error / float(log_events)
+        else:
+            entry["error_rate"] = 0.0
+
+        entry["worktrees"].sort(key=lambda tree: tree["estimated_cost_usd"], reverse=True)
+
+    items = sorted(grouped.values(), key=lambda row: row["estimated_cost_usd"], reverse=True)
     return {"items": items}
+
+
+def _project_worktree_rollups(project_name: str):
+    with get_connection() as con:
+        return con.execute(
+            """
+            SELECT p.project_id, p.project_name, p.cwd_normalized,
+                   COALESCE(SUM(r.tokens_total), 0) AS tokens_total,
+                   COALESCE(SUM(r.log_events_total), 0) AS log_events_total,
+                   COALESCE(SUM(r.chat_turn_events_total), 0) AS chat_turn_events_total,
+                   COALESCE(SUM(r.estimated_cost_usd), 0) AS estimated_cost,
+                   COALESCE(SUM(r.reported_cost_usd), 0) AS reported_cost,
+                   COALESCE(t.threads_active, 0) AS threads_active,
+                   COALESCE(AVG(r.error_rate), 0) AS error_rate
+            FROM dim_project p
+            LEFT JOIN fact_project_rollup_daily r ON r.project_id = p.project_id
+            LEFT JOIN (
+                SELECT project_id, COUNT(DISTINCT thread_id) AS threads_active
+                FROM fact_thread_usage_daily
+                GROUP BY project_id
+            ) t ON t.project_id = p.project_id
+            WHERE p.project_name = ?
+            GROUP BY p.project_id, p.project_name, p.cwd_normalized, t.threads_active
+            ORDER BY estimated_cost DESC
+            """,
+            [project_name],
+        ).fetchall()
+
+
+def _project_worktree_rollups_filtered(project_name: str):
+    with get_connection() as con:
+        return con.execute(
+            """
+            WITH active_threads AS (
+              SELECT thread_id
+              FROM fact_thread_usage_daily
+              GROUP BY thread_id
+              HAVING SUM(COALESCE(message_events, 0)) > 0
+                 OR SUM(COALESCE(chat_turn_events, 0)) > 0
+            ),
+            filtered_usage AS (
+              SELECT u.*
+              FROM fact_thread_usage_daily u
+              JOIN active_threads a ON a.thread_id = u.thread_id
+            )
+            SELECT p.project_id, p.project_name, p.cwd_normalized,
+                   COALESCE(SUM(u.tokens_total), 0) AS tokens_total,
+                   COALESCE(SUM(u.message_events), 0) AS log_events_total,
+                   COALESCE(SUM(u.chat_turn_events), 0) AS chat_turn_events_total,
+                   COALESCE(SUM(c.estimated_cost_usd), 0) AS estimated_cost,
+                   COALESCE(SUM(c.reported_cost_usd), 0) AS reported_cost,
+                   COALESCE(COUNT(DISTINCT u.thread_id), 0) AS threads_active,
+                   CASE WHEN SUM(u.message_events) = 0 THEN 0
+                        ELSE CAST(SUM(u.error_events) AS DOUBLE) / CAST(SUM(u.message_events) AS DOUBLE)
+                   END AS error_rate
+            FROM dim_project p
+            LEFT JOIN filtered_usage u ON u.project_id = p.project_id
+            LEFT JOIN fact_thread_cost_daily c ON c.thread_id = u.thread_id AND c.date = u.date
+            WHERE p.project_name = ?
+            GROUP BY p.project_id, p.project_name, p.cwd_normalized
+            ORDER BY estimated_cost DESC
+            """,
+            [project_name],
+        ).fetchall()
+
+
+def _project_worktree_series(
+    project_ids: list[str],
+    from_date: Optional[date],
+    to_date: Optional[date],
+    include_silent: bool,
+) -> dict:
+    if not project_ids:
+        return {
+            "tokens": {"total": [], "by_worktree": {}},
+            "estimated_cost": {"total": [], "by_worktree": {}},
+        }
+
+    placeholders = ",".join(["?"] * len(project_ids))
+    params: list = [*project_ids]
+    filters = [f"project_id IN ({placeholders})"]
+    if from_date:
+        filters.append("date >= ?")
+        params.append(from_date)
+    if to_date:
+        filters.append("date <= ?")
+        params.append(to_date)
+
+    if include_silent:
+        with get_connection() as con:
+            rows = con.execute(
+                f"""
+                SELECT date, project_id,
+                       SUM(tokens_total) AS tokens_total,
+                       SUM(estimated_cost_usd) AS estimated_cost
+                FROM fact_project_rollup_daily
+                WHERE {' AND '.join(filters)}
+                GROUP BY 1,2
+                ORDER BY 1
+                """,
+                params,
+            ).fetchall()
+    else:
+        filters = [f"u.project_id IN ({placeholders})"]
+        params = [*project_ids]
+        if from_date:
+            filters.append("u.date >= ?")
+            params.append(from_date)
+        if to_date:
+            filters.append("u.date <= ?")
+            params.append(to_date)
+
+        with get_connection() as con:
+            rows = con.execute(
+                f"""
+                WITH active_threads AS (
+                  SELECT thread_id
+                  FROM fact_thread_usage_daily
+                  GROUP BY thread_id
+                  HAVING SUM(COALESCE(message_events, 0)) > 0
+                     OR SUM(COALESCE(chat_turn_events, 0)) > 0
+                )
+                SELECT u.date, u.project_id,
+                       SUM(u.tokens_total) AS tokens_total,
+                       SUM(COALESCE(c.estimated_cost_usd, 0)) AS estimated_cost
+                FROM fact_thread_usage_daily u
+                JOIN active_threads a ON a.thread_id = u.thread_id
+                LEFT JOIN fact_thread_cost_daily c ON c.thread_id = u.thread_id AND c.date = u.date
+                WHERE {' AND '.join(filters)}
+                GROUP BY 1,2
+                ORDER BY 1
+                """,
+                params,
+            ).fetchall()
+
+    tokens_by_worktree: dict[str, list[dict]] = {pid: [] for pid in project_ids}
+    cost_by_worktree: dict[str, list[dict]] = {pid: [] for pid in project_ids}
+    total_tokens: dict[str, float] = {}
+    total_cost: dict[str, float] = {}
+
+    for row in rows:
+        bucket = str(row[0])
+        pid = str(row[1])
+        tokens = float(row[2] or 0)
+        cost = float(row[3] or 0)
+
+        tokens_by_worktree.setdefault(pid, []).append({"bucket": bucket, "value": tokens})
+        cost_by_worktree.setdefault(pid, []).append({"bucket": bucket, "value": cost})
+
+        total_tokens[bucket] = total_tokens.get(bucket, 0.0) + tokens
+        total_cost[bucket] = total_cost.get(bucket, 0.0) + cost
+
+    total_tokens_points = [{"bucket": bucket, "value": total_tokens[bucket]} for bucket in sorted(total_tokens)]
+    total_cost_points = [{"bucket": bucket, "value": total_cost[bucket]} for bucket in sorted(total_cost)]
+
+    return {
+        "tokens": {"total": total_tokens_points, "by_worktree": tokens_by_worktree},
+        "estimated_cost": {"total": total_cost_points, "by_worktree": cost_by_worktree},
+    }
 
 
 @router.get("/projects/{project_id}/threads")
@@ -193,6 +486,7 @@ def project_threads(
     from_date: Optional[date] = Query(None, alias="from"),
     to_date: Optional[date] = Query(None, alias="to"),
     sort: Literal["cost", "tokens", "updated"] = "cost",
+    include_silent: bool = Query(True, alias="include_silent"),
 ):
     ensure_db()
 
@@ -208,22 +502,48 @@ def project_threads(
         params.append(to_date)
 
     with get_connection() as con:
-        rows = con.execute(
-            f"""
-            SELECT t.thread_id, t.title_redacted, t.updated_at,
-                   SUM(u.tokens_total) AS tokens,
-                   SUM(c.estimated_cost_usd) AS cost,
-                   MAX(c.cost_confidence) AS cost_confidence,
-                   MAX(t.model) AS model
-            FROM dim_thread t
-            LEFT JOIN fact_thread_usage_daily u ON u.thread_id = t.thread_id
-            LEFT JOIN fact_thread_cost_daily c ON c.thread_id = t.thread_id AND c.date = u.date
-            WHERE {' AND '.join(filters)}
-            GROUP BY 1,2,3
-            ORDER BY {order}
-            """,
-            params,
-        ).fetchall()
+        if include_silent:
+            rows = con.execute(
+                f"""
+                SELECT t.thread_id, t.title_redacted, t.updated_at,
+                       SUM(u.tokens_total) AS tokens,
+                       SUM(c.estimated_cost_usd) AS cost,
+                       MAX(c.cost_confidence) AS cost_confidence,
+                       MAX(t.model) AS model
+                FROM dim_thread t
+                LEFT JOIN fact_thread_usage_daily u ON u.thread_id = t.thread_id
+                LEFT JOIN fact_thread_cost_daily c ON c.thread_id = t.thread_id AND c.date = u.date
+                WHERE {' AND '.join(filters)}
+                GROUP BY 1,2,3
+                ORDER BY {order}
+                """,
+                params,
+            ).fetchall()
+        else:
+            rows = con.execute(
+                f"""
+                WITH active_threads AS (
+                  SELECT thread_id
+                  FROM fact_thread_usage_daily
+                  GROUP BY thread_id
+                  HAVING SUM(COALESCE(message_events, 0)) > 0
+                     OR SUM(COALESCE(chat_turn_events, 0)) > 0
+                )
+                SELECT t.thread_id, t.title_redacted, t.updated_at,
+                       SUM(u.tokens_total) AS tokens,
+                       SUM(c.estimated_cost_usd) AS cost,
+                       MAX(c.cost_confidence) AS cost_confidence,
+                       MAX(t.model) AS model
+                FROM dim_thread t
+                JOIN active_threads a ON a.thread_id = t.thread_id
+                LEFT JOIN fact_thread_usage_daily u ON u.thread_id = t.thread_id
+                LEFT JOIN fact_thread_cost_daily c ON c.thread_id = t.thread_id AND c.date = u.date
+                WHERE {' AND '.join(filters)}
+                GROUP BY 1,2,3
+                ORDER BY {order}
+                """,
+                params,
+            ).fetchall()
 
     return {
         "items": [
@@ -241,9 +561,78 @@ def project_threads(
     }
 
 
-@router.get("/threads/{thread_id}")
-def thread_detail(thread_id: str):
+@router.get("/projects/{project_id}/worktrees")
+def project_worktrees(
+    project_id: str,
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+    include_silent: bool = Query(True, alias="include_silent"),
+) -> dict:
     ensure_db()
+
+    with get_connection() as con:
+        project_name_row = con.execute(
+            "SELECT project_name FROM dim_project WHERE project_id = ?",
+            [project_id],
+        ).fetchone()
+        if not project_name_row:
+            raise HTTPException(status_code=404, detail="Project not found")
+        project_name = project_name_row[0] or "unknown"
+
+    if include_silent:
+        worktree_rows = _project_worktree_rollups(project_name)
+    else:
+        worktree_rows = _project_worktree_rollups_filtered(project_name)
+
+    worktrees = [
+        {
+            "project_id": r[0],
+            "project_name": r[1],
+            "cwd_normalized": r[2],
+            "tokens_total": float(r[3] or 0),
+            "log_events_total": int(r[4] or 0),
+            "chat_turn_events_total": int(r[5] or 0),
+            "estimated_cost_usd": float(r[6] or 0),
+            "reported_cost_usd": float(r[7] or 0),
+            "threads_active": int(r[8] or 0),
+            "error_rate": float(r[9] or 0),
+        }
+        for r in worktree_rows
+    ]
+
+    series = _project_worktree_series(
+        project_ids=[row["project_id"] for row in worktrees],
+        from_date=from_date,
+        to_date=to_date,
+        include_silent=include_silent,
+    )
+
+    return {
+        "project_id": project_id,
+        "project_name": project_name,
+        "worktrees": worktrees,
+        "series": series,
+    }
+
+
+@router.get("/threads/{thread_id}")
+def thread_detail(thread_id: str, include_silent: bool = Query(True, alias="include_silent")):
+    ensure_db()
+    with get_connection() as con:
+        if not include_silent:
+            active = con.execute(
+                """
+                SELECT 1
+                FROM fact_thread_usage_daily
+                WHERE thread_id = ?
+                GROUP BY thread_id
+                HAVING SUM(COALESCE(message_events, 0)) > 0
+                   OR SUM(COALESCE(chat_turn_events, 0)) > 0
+                """,
+                [thread_id],
+            ).fetchone()
+            if not active:
+                raise HTTPException(status_code=404, detail="Thread filtered by settings")
     token_usage = read_thread_token_usage_from_rollout(settings.codex_home, thread_id)
     chat_turn_breakdown = read_thread_chat_turn_breakdown(settings.codex_home, thread_id)
     with get_connection() as con:

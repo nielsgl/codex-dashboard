@@ -1,11 +1,12 @@
-import type { Kpis, ModelTimelineItem, PricingCostDiagnostics, PricingSnapshot, PricingSnapshotDetail, ProjectItem, ThreadDetail, ThreadItem, TimeseriesPoint } from './types'
+import type { Kpis, ModelTimelineItem, PricingCostDiagnostics, PricingSnapshot, PricingSnapshotDetail, ProjectGroupItem, ProjectWorktreeSeries, ThreadDetail, ThreadItem, TimeseriesPoint } from './types'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
 
-function toQuery(params: Record<string, string | undefined>) {
+function toQuery(params: Record<string, string | boolean | undefined>) {
   const sp = new URLSearchParams()
   Object.entries(params).forEach(([k, v]) => {
-    if (v) sp.append(k, v)
+    if (v === undefined) return
+    sp.append(k, String(v))
   })
   return sp.toString()
 }
@@ -25,14 +26,18 @@ async function post<T>(path: string, body?: BodyInit): Promise<T> {
 export const api = {
   health: () => get<{ status: string; schema_tables: number }>('/api/health'),
   refresh: () => post<{ run_id: string; status: string }>('/api/refresh'),
-  kpis: (params: { from?: string; to?: string; project?: string }) =>
+  kpis: (params: { from?: string; to?: string; project?: string; include_silent?: boolean }) =>
     get<Kpis>(`/api/kpis?${toQuery(params)}`),
-  timeseries: (params: { metric: string; grain: string; from?: string; to?: string; project?: string }) =>
+  timeseries: (params: { metric: string; grain: string; from?: string; to?: string; project?: string; include_silent?: boolean }) =>
     get<{ points: TimeseriesPoint[] }>(`/api/timeseries?${toQuery(params)}`),
-  projects: () => get<{ items: ProjectItem[] }>('/api/projects'),
-  projectThreads: (projectId: string, params: { from?: string; to?: string; sort?: string }) =>
+  projects: (params?: { include_silent?: boolean }) =>
+    get<{ items: ProjectGroupItem[] }>(`/api/projects?${toQuery(params ?? {})}`),
+  projectThreads: (projectId: string, params: { from?: string; to?: string; sort?: string; include_silent?: boolean }) =>
     get<{ items: ThreadItem[] }>(`/api/projects/${projectId}/threads?${toQuery(params)}`),
-  threadDetail: (threadId: string) => get<ThreadDetail>(`/api/threads/${threadId}`),
+  projectWorktrees: (projectId: string, params?: { from?: string; to?: string; include_silent?: boolean }) =>
+    get<ProjectWorktreeSeries>(`/api/projects/${projectId}/worktrees?${toQuery(params ?? {})}`),
+  threadDetail: (threadId: string, params?: { include_silent?: boolean }) =>
+    get<ThreadDetail>(`/api/threads/${threadId}?${toQuery(params ?? {})}`),
   pricingSnapshots: () => get<{ active_snapshot_id: string | null; items: PricingSnapshot[] }>('/api/pricing/snapshots'),
   pricingSnapshotModels: (snapshotId: string) => get<PricingSnapshotDetail>(`/api/pricing/snapshots/${snapshotId}/models`),
   pricingModelTimeline: (model: string) => get<{ model: string; items: ModelTimelineItem[] }>(`/api/pricing/model-timeline?${toQuery({ model })}`),

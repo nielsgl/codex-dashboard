@@ -3,18 +3,36 @@ import { useQuery } from '@tanstack/react-query'
 
 import { api } from '../api'
 import { LineChart } from '../components/LineChart'
+import { SilentThreadsToggle } from '../components/SilentThreadsToggle'
 import { formatNumber, formatUsd } from '../lib/format'
+import { useSilentThreads } from '../state/silentThreads'
 
 export function ThreadPage() {
   const { threadId = '' } = useParams()
+  const { includeSilent } = useSilentThreads()
   const query = useQuery({
-    queryKey: ['thread-detail', threadId],
-    queryFn: () => api.threadDetail(threadId),
+    queryKey: ['thread-detail', threadId, includeSilent],
+    queryFn: () => api.threadDetail(threadId, { include_silent: includeSilent }),
     enabled: Boolean(threadId),
   })
 
   if (query.isLoading) {
     return <main className="dashboard-shell"><p className="state">Loading thread...</p></main>
+  }
+
+  if (query.isError) {
+    return (
+      <main className="dashboard-shell">
+        <header className="topbar compact">
+          <h1>Thread Detail</h1>
+          <div className="topbar-actions">
+            <SilentThreadsToggle compact />
+            <Link to="/">Back to overview</Link>
+          </div>
+        </header>
+        <p className="state">Thread missing or filtered by settings.</p>
+      </main>
+    )
   }
 
   if (!query.data) {
@@ -30,7 +48,10 @@ export function ThreadPage() {
     <main className="dashboard-shell">
       <header className="topbar compact">
         <h1>Thread Detail</h1>
-        <p><Link to={'/projects/' + query.data.thread.project_id}>Back to {query.data.thread.project_name ?? query.data.thread.project_id}</Link></p>
+        <div className="topbar-actions">
+          <SilentThreadsToggle compact />
+          <Link to={'/projects/' + query.data.thread.project_id}>Back to {query.data.thread.project_name ?? query.data.thread.project_id}</Link>
+        </div>
       </header>
 
       <section className="panel metadata-grid">

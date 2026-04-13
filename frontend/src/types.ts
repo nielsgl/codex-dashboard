@@ -10,7 +10,7 @@ export type Kpis = {
 
 export type TimeseriesPoint = { bucket: string; value: number }
 
-export type ProjectItem = {
+export type ProjectWorktreeItem = {
   project_id: string
   project_name: string
   cwd_normalized: string
@@ -21,6 +21,34 @@ export type ProjectItem = {
   reported_cost_usd: number
   threads_active: number
   error_rate: number
+}
+
+export type ProjectGroupItem = {
+  project_name: string
+  tokens_total: number
+  log_events_total: number
+  chat_turn_events_total: number
+  estimated_cost_usd: number
+  reported_cost_usd: number
+  threads_active: number
+  error_rate: number
+  worktrees: ProjectWorktreeItem[]
+}
+
+export type ProjectWorktreeSeries = {
+  project_id: string
+  project_name: string
+  worktrees: ProjectWorktreeItem[]
+  series: {
+    tokens: {
+      total: TimeseriesPoint[]
+      by_worktree: Record<string, TimeseriesPoint[]>
+    }
+    estimated_cost: {
+      total: TimeseriesPoint[]
+      by_worktree: Record<string, TimeseriesPoint[]>
+    }
+  }
 }
 
 export type ThreadItem = {

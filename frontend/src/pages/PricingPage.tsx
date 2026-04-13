@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 
 import { api } from '../api'
 import { LineChart } from '../components/LineChart'
+import { SilentThreadsToggle } from '../components/SilentThreadsToggle'
 import { formatNumber, formatUsd } from '../lib/format'
 
 function formatRate(value: number | null) {
@@ -66,7 +67,10 @@ export function PricingPage() {
           <h1>Pricing History</h1>
           <p>Track snapshot changes and model rates used for historical cost attribution.</p>
         </div>
-        <p><Link to="/">Back to overview</Link></p>
+        <div className="topbar-actions">
+          <SilentThreadsToggle compact />
+          <Link to="/">Back to overview</Link>
+        </div>
       </header>
 
       <section className="panel">
