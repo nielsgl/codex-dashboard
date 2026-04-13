@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 
@@ -10,6 +11,7 @@ import { useSilentThreads } from '../state/silentThreads'
 export function ThreadPage() {
   const { threadId = '' } = useParams()
   const { includeSilent } = useSilentThreads()
+  const [showTranscript, setShowTranscript] = useState(true)
   const query = useQuery({
     queryKey: ['thread-detail', threadId, includeSilent],
     queryFn: () => api.threadDetail(threadId, { include_silent: includeSilent }),
@@ -42,6 +44,7 @@ export function ThreadPage() {
   const timeline = query.data.timeline
   const tokenUsage = query.data.thread.token_usage
   const chatBreakdown = query.data.thread.chat_turn_breakdown
+  const transcript = query.data.thread.transcript
   const denominator = tokenUsage?.total_tokens || 1
 
   return (
@@ -153,6 +156,35 @@ export function ThreadPage() {
           </>
         ) : (
           <p className="state">No rollout chat-turn breakdown available for this thread yet.</p>
+        )}
+      </section>
+
+      <section className="panel">
+        <header className="panel-header">
+          <h3>Redacted Transcript</h3>
+          <div className="panel-actions">
+            <button type="button" className="ghost-button" onClick={() => setShowTranscript((prev) => !prev)}>
+              {showTranscript ? 'Hide transcript' : 'Show transcript'}
+            </button>
+          </div>
+        </header>
+        <p>Role, timestamp, and redacted message content</p>
+        {!showTranscript ? (
+          <p className="state">Transcript hidden. Unredacted transcript is not available.</p>
+        ) : transcript?.items?.length ? (
+          <div className="transcript-list">
+            {transcript.items.map((item, index) => (
+              <article key={`${item.timestamp}-${index}`} className="transcript-item">
+                <header>
+                  <span className={'badge badge-' + item.role}>{item.role}</span>
+                  <time>{new Date(item.timestamp).toLocaleString()}</time>
+                </header>
+                <p>{item.text_redacted}</p>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <p className="state">No redacted transcript available for this thread yet.</p>
         )}
       </section>
 
