@@ -9,7 +9,14 @@ from pathlib import Path
 from typing import Dict, Iterable, List
 
 from ..config import settings
-from ..services.normalize import normalize_cwd, project_id_from_cwd, project_name_from_cwd
+from ..services.normalize import (
+    normalize_cwd,
+    project_id_from_cwd,
+    project_name_from_cwd,
+)
+
+# Repository policy requires redaction-safe transcript output.
+REDACTION: bool = True
 
 
 @dataclass
@@ -109,7 +116,9 @@ def _session_day(path: Path, sessions_root: Path) -> datetime.date | None:
         return None
 
 
-def _read_session_rollout_threads(codex_home: Path, known_thread_ids: Iterable[str], max_age_days: int = 7) -> List[ThreadRow]:
+def _read_session_rollout_threads(
+    codex_home: Path, known_thread_ids: Iterable[str], max_age_days: int = 7
+) -> List[ThreadRow]:
     sessions_root = codex_home / "sessions"
     if not sessions_root.exists():
         return []
@@ -137,17 +146,31 @@ def _read_session_rollout_threads(codex_home: Path, known_thread_ids: Iterable[s
                     if obj.get("type") != "session_meta":
                         continue
 
-                    payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+                    payload = (
+                        obj.get("payload")
+                        if isinstance(obj.get("payload"), dict)
+                        else {}
+                    )
                     thread_id = payload.get("id")
                     if not isinstance(thread_id, str):
                         continue
                     if thread_id in known or thread_id in seen:
                         continue
 
-                    created = _parse_dt(payload.get("timestamp") or obj.get("timestamp"))
-                    cwd_raw = payload.get("cwd") if isinstance(payload.get("cwd"), str) else None
+                    created = _parse_dt(
+                        payload.get("timestamp") or obj.get("timestamp")
+                    )
+                    cwd_raw = (
+                        payload.get("cwd")
+                        if isinstance(payload.get("cwd"), str)
+                        else None
+                    )
                     normalized = normalize_cwd(cwd_raw)
-                    title = payload.get("thread_name") if isinstance(payload.get("thread_name"), str) else ""
+                    title = (
+                        payload.get("thread_name")
+                        if isinstance(payload.get("thread_name"), str)
+                        else ""
+                    )
 
                     threads.append(
                         ThreadRow(
@@ -156,14 +179,26 @@ def _read_session_rollout_threads(codex_home: Path, known_thread_ids: Iterable[s
                             project_name=project_name_from_cwd(normalized),
                             cwd_normalized=normalized,
                             title_redacted=title[:80],
-                            source=payload.get("source") if isinstance(payload.get("source"), str) else None,
-                            model_provider=payload.get("model_provider") if isinstance(payload.get("model_provider"), str) else None,
+                            source=(
+                                payload.get("source")
+                                if isinstance(payload.get("source"), str)
+                                else None
+                            ),
+                            model_provider=(
+                                payload.get("model_provider")
+                                if isinstance(payload.get("model_provider"), str)
+                                else None
+                            ),
                             model=None,
                             reasoning_effort=None,
                             created_at=created,
                             updated_at=created,
                             archived=False,
-                            cli_version=payload.get("cli_version") if isinstance(payload.get("cli_version"), str) else None,
+                            cli_version=(
+                                payload.get("cli_version")
+                                if isinstance(payload.get("cli_version"), str)
+                                else None
+                            ),
                             tokens_used=0,
                         )
                     )
@@ -180,15 +215,14 @@ def _read_logs_daily(path: Path) -> Dict[tuple[str, str], dict]:
 
     con = sqlite3.connect(str(path))
     con.row_factory = sqlite3.Row
-    table_exists = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='logs' LIMIT 1").fetchone()
+    table_exists = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='logs' LIMIT 1"
+    ).fetchone()
     if not table_exists:
         con.close()
         return {}
 
-    columns = {
-        row[1]
-        for row in con.execute("PRAGMA table_info(logs)").fetchall()
-    }
+    columns = {row[1] for row in con.execute("PRAGMA table_info(logs)").fetchall()}
     required = {"ts", "thread_id", "level"}
     if not required.issubset(columns):
         con.close()
@@ -224,15 +258,14 @@ def _has_logs_source(path: Path) -> bool:
 
     con = sqlite3.connect(str(path))
     con.row_factory = sqlite3.Row
-    table_exists = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='logs' LIMIT 1").fetchone()
+    table_exists = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='logs' LIMIT 1"
+    ).fetchone()
     if not table_exists:
         con.close()
         return False
 
-    columns = {
-        row[1]
-        for row in con.execute("PRAGMA table_info(logs)").fetchall()
-    }
+    columns = {row[1] for row in con.execute("PRAGMA table_info(logs)").fetchall()}
     con.close()
 
     required = {"ts", "thread_id", "level"}
@@ -290,7 +323,11 @@ def read_rollout_chat_turns_daily(
                         continue
 
                     if obj.get("type") == "session_meta":
-                        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                        payload = (
+                            obj.get("payload")
+                            if isinstance(obj.get("payload"), dict)
+                            else None
+                        )
                         candidate = payload.get("id") if payload else None
                         if isinstance(candidate, str):
                             file_thread_id = candidate
@@ -299,7 +336,11 @@ def read_rollout_chat_turns_daily(
                     if obj.get("type") != "response_item":
                         continue
 
-                    payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                    payload = (
+                        obj.get("payload")
+                        if isinstance(obj.get("payload"), dict)
+                        else None
+                    )
                     if not payload or payload.get("type") != "message":
                         continue
 
@@ -309,7 +350,10 @@ def read_rollout_chat_turns_daily(
 
                     if not file_thread_id:
                         continue
-                    if thread_filter is not None and file_thread_id not in thread_filter:
+                    if (
+                        thread_filter is not None
+                        and file_thread_id not in thread_filter
+                    ):
                         continue
 
                     ts = _parse_dt(obj.get("timestamp"))
@@ -355,7 +399,11 @@ def read_thread_chat_turn_breakdown(
                         continue
 
                     if obj.get("type") == "session_meta":
-                        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                        payload = (
+                            obj.get("payload")
+                            if isinstance(obj.get("payload"), dict)
+                            else None
+                        )
                         candidate = payload.get("id") if payload else None
                         if isinstance(candidate, str):
                             file_thread_id = candidate
@@ -364,7 +412,11 @@ def read_thread_chat_turn_breakdown(
                     if file_thread_id != thread_id:
                         continue
 
-                    turn_context = obj.get("turn_context") if isinstance(obj.get("turn_context"), dict) else None
+                    turn_context = (
+                        obj.get("turn_context")
+                        if isinstance(obj.get("turn_context"), dict)
+                        else None
+                    )
                     turn_id = turn_context.get("turn_id") if turn_context else None
                     if isinstance(turn_id, str) and turn_id:
                         unique_turn_ids.add(turn_id)
@@ -372,7 +424,11 @@ def read_thread_chat_turn_breakdown(
                     if obj.get("type") != "response_item":
                         continue
 
-                    payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                    payload = (
+                        obj.get("payload")
+                        if isinstance(obj.get("payload"), dict)
+                        else None
+                    )
                     if not payload or payload.get("type") != "message":
                         continue
 
@@ -423,6 +479,166 @@ def read_thread_chat_turn_breakdown(
     }
 
 
+def _collect_text_fragments(value: object, out: list[str], depth: int = 0) -> None:
+    if depth > 3:
+        return
+
+    if isinstance(value, str):
+        text = value.strip()
+        if text:
+            out.append(text)
+        return
+
+    if isinstance(value, list):
+        for item in value:
+            _collect_text_fragments(item, out, depth + 1)
+        return
+
+    if isinstance(value, dict):
+        for key in ("text", "value", "content", "input_text", "output_text"):
+            if key in value:
+                _collect_text_fragments(value.get(key), out, depth + 1)
+
+
+def _redact_message_text(text: str) -> str:
+    redacted = text
+    if REDACTION:
+        lowered = redacted.lower()
+        sensitive_markers = (
+            "<instructions>",
+            "<environment_context>",
+            "execution policy:",
+            "# agents.md",
+            "<turn_aborted>",
+        )
+        if any(marker in lowered for marker in sensitive_markers):
+            return "[REDACTED_SENSITIVE_CONTENT]"
+
+    redacted = re.sub(
+        r"\b[\w._%+-]+@[\w.-]+\.[A-Za-z]{2,}\b", "[REDACTED_EMAIL]", redacted
+    )
+    redacted = re.sub(r"\b(sk|rk|pk)-[A-Za-z0-9_-]{8,}\b", "[REDACTED_TOKEN]", redacted)
+    redacted = re.sub(
+        r"\bBearer\s+[A-Za-z0-9._~-]+\b",
+        "Bearer [REDACTED_TOKEN]",
+        redacted,
+        flags=re.IGNORECASE,
+    )
+    redacted = re.sub(r"/Users/[\w.\-/]+", "/Users/[REDACTED_PATH]", redacted)
+    redacted = re.sub(r"~/(?:[\w.-]+/)*[\w.-]+", "~/[REDACTED_PATH]", redacted)
+    if REDACTION:
+        redacted = re.sub(r"```[\s\S]*?```", "[REDACTED_BLOCK]", redacted)
+        redacted = re.sub(r"<[^>]+>", "", redacted)
+        redacted = re.sub(r"\s+", " ", redacted).strip()
+
+        if len(redacted) > 280:
+            redacted = redacted[:280].rstrip() + " ...[truncated]"
+
+        if not redacted:
+            return "[REDACTED_EMPTY]"
+
+    return redacted
+
+
+def _extract_message_text(payload: dict) -> str:
+    fragments: list[str] = []
+    _collect_text_fragments(payload.get("content"), fragments)
+    _collect_text_fragments(payload.get("text"), fragments)
+    _collect_text_fragments(payload.get("message"), fragments)
+
+    merged = "\n".join(fragment for fragment in fragments if fragment)
+    if not merged:
+        return ""
+    return _redact_message_text(merged)
+
+
+def read_thread_transcript_redacted(
+    codex_home: Path,
+    thread_id: str,
+    max_age_days: int = 3650,
+    max_messages: int = 500,
+) -> dict[str, object] | None:
+    sessions_root = codex_home / "sessions"
+    if not sessions_root.exists() or not thread_id:
+        return None
+
+    cutoff = datetime.now(timezone.utc).date() - timedelta(days=max_age_days)
+    items: list[dict[str, str]] = []
+
+    for rollout_path in sorted(sessions_root.rglob("*.jsonl"), reverse=True):
+        day = _session_day(rollout_path, sessions_root)
+        if day and day < cutoff:
+            continue
+
+        file_thread_id = _thread_id_from_rollout_path(rollout_path)
+
+        try:
+            with rollout_path.open("r", encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+
+                    if obj.get("type") == "session_meta":
+                        payload = (
+                            obj.get("payload")
+                            if isinstance(obj.get("payload"), dict)
+                            else None
+                        )
+                        candidate = payload.get("id") if payload else None
+                        if isinstance(candidate, str):
+                            file_thread_id = candidate
+                        continue
+
+                    if file_thread_id != thread_id:
+                        continue
+
+                    if obj.get("type") != "response_item":
+                        continue
+
+                    payload = (
+                        obj.get("payload")
+                        if isinstance(obj.get("payload"), dict)
+                        else None
+                    )
+                    if not payload or payload.get("type") != "message":
+                        continue
+
+                    role = payload.get("role")
+                    if role not in {"user", "assistant"}:
+                        continue
+
+                    text_redacted = _extract_message_text(payload)
+                    if not text_redacted:
+                        continue
+
+                    ts = _parse_dt(obj.get("timestamp"))
+                    items.append(
+                        {
+                            "timestamp": ts.isoformat().replace("+00:00", "Z"),
+                            "role": role,
+                            "text_redacted": text_redacted,
+                        }
+                    )
+        except OSError:
+            continue
+
+    if not items:
+        return None
+
+    items.sort(key=lambda item: item["timestamp"])
+    if max_messages > 0 and len(items) > max_messages:
+        items = items[-max_messages:]
+
+    return {
+        "total_messages": len(items),
+        "items": items,
+    }
+
+
 def _to_int(value: object, default: int = 0) -> int:
     try:
         return int(value)  # type: ignore[arg-type]
@@ -449,7 +665,9 @@ def _normalize_token_usage(payload: object) -> dict[str, int] | None:
     }
 
 
-THREAD_ID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.IGNORECASE)
+THREAD_ID_RE = re.compile(
+    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.IGNORECASE
+)
 
 
 def _thread_id_from_rollout_path(path: Path) -> str | None:
@@ -494,7 +712,11 @@ def read_rollout_token_usage_map(
                         continue
 
                     if obj.get("type") == "session_meta":
-                        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                        payload = (
+                            obj.get("payload")
+                            if isinstance(obj.get("payload"), dict)
+                            else None
+                        )
                         candidate = payload.get("id") if payload else None
                         if isinstance(candidate, str):
                             file_thread_id = candidate
@@ -503,15 +725,25 @@ def read_rollout_token_usage_map(
                     if obj.get("type") != "event_msg":
                         continue
 
-                    event_payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                    event_payload = (
+                        obj.get("payload")
+                        if isinstance(obj.get("payload"), dict)
+                        else None
+                    )
                     if not event_payload or event_payload.get("type") != "token_count":
                         continue
 
-                    info = event_payload.get("info") if isinstance(event_payload.get("info"), dict) else None
+                    info = (
+                        event_payload.get("info")
+                        if isinstance(event_payload.get("info"), dict)
+                        else None
+                    )
                     if not info:
                         continue
 
-                    usage_payload = info.get("total_token_usage") or info.get("last_token_usage")
+                    usage_payload = info.get("total_token_usage") or info.get(
+                        "last_token_usage"
+                    )
                     parsed = _normalize_token_usage(usage_payload)
                     if parsed is not None:
                         file_latest_usage = parsed
@@ -567,7 +799,11 @@ def read_rollout_token_usage_daily(
                         continue
 
                     if obj.get("type") == "session_meta":
-                        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                        payload = (
+                            obj.get("payload")
+                            if isinstance(obj.get("payload"), dict)
+                            else None
+                        )
                         candidate = payload.get("id") if payload else None
                         if isinstance(candidate, str):
                             file_thread_id = candidate
@@ -576,22 +812,35 @@ def read_rollout_token_usage_daily(
                     if obj.get("type") != "event_msg":
                         continue
 
-                    event_payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                    event_payload = (
+                        obj.get("payload")
+                        if isinstance(obj.get("payload"), dict)
+                        else None
+                    )
                     if not event_payload or event_payload.get("type") != "token_count":
                         continue
 
-                    info = event_payload.get("info") if isinstance(event_payload.get("info"), dict) else None
+                    info = (
+                        event_payload.get("info")
+                        if isinstance(event_payload.get("info"), dict)
+                        else None
+                    )
                     if not info:
                         continue
 
-                    usage_payload = info.get("total_token_usage") or info.get("last_token_usage")
+                    usage_payload = info.get("total_token_usage") or info.get(
+                        "last_token_usage"
+                    )
                     parsed = _normalize_token_usage(usage_payload)
                     if parsed is None:
                         continue
 
                     if not file_thread_id:
                         continue
-                    if thread_filter is not None and file_thread_id not in thread_filter:
+                    if (
+                        thread_filter is not None
+                        and file_thread_id not in thread_filter
+                    ):
                         continue
 
                     ts = _parse_dt(obj.get("timestamp"))
@@ -622,12 +871,22 @@ def read_rollout_token_usage_daily(
                 delta = usage
             else:
                 delta = {
-                    "total_tokens": max(usage["total_tokens"] - previous["total_tokens"], 0),
-                    "input_tokens": max(usage["input_tokens"] - previous["input_tokens"], 0),
-                    "cached_input_tokens": max(usage["cached_input_tokens"] - previous["cached_input_tokens"], 0),
-                    "output_tokens": max(usage["output_tokens"] - previous["output_tokens"], 0),
+                    "total_tokens": max(
+                        usage["total_tokens"] - previous["total_tokens"], 0
+                    ),
+                    "input_tokens": max(
+                        usage["input_tokens"] - previous["input_tokens"], 0
+                    ),
+                    "cached_input_tokens": max(
+                        usage["cached_input_tokens"] - previous["cached_input_tokens"],
+                        0,
+                    ),
+                    "output_tokens": max(
+                        usage["output_tokens"] - previous["output_tokens"], 0
+                    ),
                     "reasoning_output_tokens": max(
-                        usage["reasoning_output_tokens"] - previous["reasoning_output_tokens"],
+                        usage["reasoning_output_tokens"]
+                        - previous["reasoning_output_tokens"],
                         0,
                     ),
                 }
@@ -640,7 +899,9 @@ def read_rollout_token_usage_daily(
     return usage_daily
 
 
-def read_thread_token_usage_from_rollout(codex_home: Path, thread_id: str) -> dict[str, int] | None:
+def read_thread_token_usage_from_rollout(
+    codex_home: Path, thread_id: str
+) -> dict[str, int] | None:
     if not thread_id:
         return None
     return read_rollout_token_usage_map(codex_home, [thread_id]).get(thread_id)
@@ -652,11 +913,17 @@ def load_local_snapshot() -> dict:
     logs_db = codex_home / "logs_1.sqlite"
 
     threads = _read_state_threads(state_db)
-    fallback_threads = _read_session_rollout_threads(codex_home, {thread.thread_id for thread in threads})
+    fallback_threads = _read_session_rollout_threads(
+        codex_home, {thread.thread_id for thread in threads}
+    )
     threads.extend(fallback_threads)
     thread_ids = {thread.thread_id for thread in threads}
-    token_usage_by_thread = read_rollout_token_usage_map(codex_home, {thread.thread_id for thread in threads})
-    token_usage_daily_by_thread = read_rollout_token_usage_daily(codex_home, thread_ids=thread_ids)
+    token_usage_by_thread = read_rollout_token_usage_map(
+        codex_home, {thread.thread_id for thread in threads}
+    )
+    token_usage_daily_by_thread = read_rollout_token_usage_daily(
+        codex_home, thread_ids=thread_ids
+    )
     chat_turns_daily = read_rollout_chat_turns_daily(codex_home, thread_ids)
     log_daily = _read_logs_daily(logs_db)
     has_logs_source = _has_logs_source(logs_db)

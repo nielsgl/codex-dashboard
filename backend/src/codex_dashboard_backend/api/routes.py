@@ -9,7 +9,7 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 
 from ..db import ensure_db, get_connection
 from ..config import settings
-from ..ingest.local import read_thread_chat_turn_breakdown, read_thread_token_usage_from_rollout
+from ..ingest.local import read_thread_chat_turn_breakdown, read_thread_token_usage_from_rollout, read_thread_transcript_redacted
 from ..services.pipeline import pipeline_service
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
@@ -561,6 +561,150 @@ def project_threads(
     }
 
 
+@router.get("/threads")
+def threads(
+    project: Optional[str] = None,
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+    min_tokens: Optional[float] = None,
+    max_tokens: Optional[float] = None,
+    min_turns: Optional[int] = None,
+    max_turns: Optional[int] = None,
+    sort: Literal["cost", "tokens", "turns", "updated", "created", "project"] = "updated",
+    direction: Literal["asc", "desc"] = "desc",
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    include_silent: bool = Query(True, alias="include_silent"),
+) -> dict:
+    ensure_db()
+
+    order_field = {
+        "cost": "cost_usd",
+        "tokens": "tokens_total",
+        "turns": "chat_turn_events_total",
+        "updated": "updated_at",
+        "created": "created_at",
+        "project": "project_name",
+    }[sort]
+    order_direction = "ASC" if direction == "asc" else "DESC"
+
+    where_filters = ["1=1"]
+    params: list = []
+    if project:
+        where_filters.append("t.project_id = ?")
+        params.append(project)
+    if from_date:
+        where_filters.append("CAST(t.updated_at AS DATE) >= ?")
+        params.append(from_date)
+    if to_date:
+        where_filters.append("CAST(t.updated_at AS DATE) <= ?")
+        params.append(to_date)
+
+    having_filters = ["1=1"]
+    if min_tokens is not None:
+        having_filters.append("tokens_total >= ?")
+        params.append(min_tokens)
+    if max_tokens is not None:
+        having_filters.append("tokens_total <= ?")
+        params.append(max_tokens)
+    if min_turns is not None:
+        having_filters.append("chat_turn_events_total >= ?")
+        params.append(min_turns)
+    if max_turns is not None:
+        having_filters.append("chat_turn_events_total <= ?")
+        params.append(max_turns)
+
+    source_sql = (
+        "JOIN active_threads a ON a.thread_id = t.thread_id"
+        if not include_silent
+        else ""
+    )
+
+    cte = f"""
+        WITH active_threads AS (
+          SELECT thread_id
+          FROM fact_thread_usage_daily
+          GROUP BY thread_id
+          HAVING SUM(COALESCE(message_events, 0)) > 0
+             OR SUM(COALESCE(chat_turn_events, 0)) > 0
+        ),
+        thread_rollup AS (
+          SELECT t.thread_id,
+                 t.project_id,
+                 COALESCE(p.project_name, 'unknown') AS project_name,
+                 t.title_redacted,
+                 t.created_at,
+                 t.updated_at,
+                 COALESCE(SUM(u.tokens_total), 0) AS tokens_total,
+                 COALESCE(SUM(u.chat_turn_events), 0) AS chat_turn_events_total,
+                 COALESCE(SUM(c.estimated_cost_usd), 0) AS cost_usd,
+                 COALESCE(MAX(c.cost_confidence), 'estimated') AS cost_confidence,
+                 MAX(t.model) AS model
+          FROM dim_thread t
+          {source_sql}
+          LEFT JOIN dim_project p ON p.project_id = t.project_id
+          LEFT JOIN fact_thread_usage_daily u ON u.thread_id = t.thread_id
+          LEFT JOIN fact_thread_cost_daily c ON c.thread_id = t.thread_id AND c.date = u.date
+          WHERE {' AND '.join(where_filters)}
+          GROUP BY t.thread_id, t.project_id, p.project_name, t.title_redacted, t.created_at, t.updated_at
+          HAVING {' AND '.join(having_filters)}
+        )
+    """
+
+    with get_connection() as con:
+        total_row = con.execute(
+            f"""
+            {cte}
+            SELECT COUNT(*) AS total
+            FROM thread_rollup
+            """,
+            params,
+        ).fetchone()
+
+        rows = con.execute(
+            f"""
+            {cte}
+            SELECT thread_id,
+                   project_id,
+                   project_name,
+                   title_redacted,
+                   created_at,
+                   updated_at,
+                   tokens_total,
+                   chat_turn_events_total,
+                   cost_usd,
+                   cost_confidence,
+                   model
+            FROM thread_rollup
+            ORDER BY {order_field} {order_direction}, thread_id ASC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, limit, offset],
+        ).fetchall()
+
+    return {
+        "total": int(total_row[0] or 0),
+        "limit": limit,
+        "offset": offset,
+        "items": [
+            {
+                "thread_id": r[0],
+                "project_id": r[1],
+                "project_name": r[2],
+                "title_redacted": r[3],
+                "created_at": str(r[4]),
+                "updated_at": str(r[5]),
+                "tokens_total": float(r[6] or 0),
+                "chat_turn_events_total": int(r[7] or 0),
+                "cost_usd": float(r[8] or 0),
+                "cost_confidence": r[9] or "estimated",
+                "model": r[10],
+            }
+            for r in rows
+        ],
+    }
+
+
 @router.get("/projects/{project_id}/worktrees")
 def project_worktrees(
     project_id: str,
@@ -635,6 +779,7 @@ def thread_detail(thread_id: str, include_silent: bool = Query(True, alias="incl
                 raise HTTPException(status_code=404, detail="Thread filtered by settings")
     token_usage = read_thread_token_usage_from_rollout(settings.codex_home, thread_id)
     chat_turn_breakdown = read_thread_chat_turn_breakdown(settings.codex_home, thread_id)
+    transcript = read_thread_transcript_redacted(settings.codex_home, thread_id)
     with get_connection() as con:
         meta = con.execute(
             """
@@ -686,6 +831,7 @@ def thread_detail(thread_id: str, include_silent: bool = Query(True, alias="incl
             "cli_version": meta[11],
             "token_usage": token_usage,
             "chat_turn_breakdown": chat_turn_breakdown,
+            "transcript": transcript,
         },
         "timeline": [
             {
