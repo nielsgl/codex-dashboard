@@ -11,7 +11,8 @@ const mockedApi = vi.hoisted(() => ({
   projects: vi.fn(async () => ({ items: [] })),
   refresh: vi.fn(async () => ({ run_id: 'r1', status: 'success' })),
   projectThreads: vi.fn(async () => ({ items: [] })),
-  threadDetail: vi.fn(async () => ({ thread: null, timeline: [] })),
+  allThreads: vi.fn(async () => ({ total: 0, limit: 25, offset: 0, items: [] })),
+  threadDetail: vi.fn(async () => ({ thread: { project_id: 'p1', project_name: 'p1' }, timeline: [] })),
 }))
 
 vi.mock('./api', () => ({
@@ -36,6 +37,7 @@ describe('App', () => {
       </QueryClientProvider>,
     )
     expect(await screen.findByText('Codex Usage Console')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'All Threads' })).toBeInTheDocument()
   })
 
   it('refresh button triggers refresh and invalidates cached queries', async () => {

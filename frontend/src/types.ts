@@ -61,6 +61,20 @@ export type ThreadItem = {
   model: string | null
 }
 
+export type AllThreadsItem = ThreadItem & {
+  project_id: string
+  project_name: string
+  created_at: string
+  chat_turn_events_total: number
+}
+
+export type AllThreadsResponse = {
+  total: number
+  limit: number
+  offset: number
+  items: AllThreadsItem[]
+}
+
 export type ThreadTimelineItem = {
   date: string
   tokens_total: number
@@ -106,6 +120,14 @@ export type ThreadDetail = {
         user_messages: number
         assistant_messages: number
         total_messages: number
+      }[]
+    } | null
+    transcript?: {
+      total_messages: number
+      items: {
+        timestamp: string
+        role: 'user' | 'assistant' | string
+        text_redacted: string
       }[]
     } | null
   }

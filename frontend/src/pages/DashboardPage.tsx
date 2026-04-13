@@ -65,6 +65,7 @@ export function DashboardPage() {
         </div>
         <div className="topbar-actions">
           <SilentThreadsToggle />
+          <Link to="/threads">All Threads</Link>
           <Link to="/pricing">Pricing History</Link>
         </div>
       </header>

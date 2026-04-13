@@ -1,8 +1,8 @@
-import type { Kpis, ModelTimelineItem, PricingCostDiagnostics, PricingSnapshot, PricingSnapshotDetail, ProjectGroupItem, ProjectWorktreeSeries, ThreadDetail, ThreadItem, TimeseriesPoint } from './types'
+import type { AllThreadsResponse, Kpis, ModelTimelineItem, PricingCostDiagnostics, PricingSnapshot, PricingSnapshotDetail, ProjectGroupItem, ProjectWorktreeSeries, ThreadDetail, ThreadItem, TimeseriesPoint } from './types'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
 
-function toQuery(params: Record<string, string | boolean | undefined>) {
+function toQuery(params: Record<string, string | number | boolean | undefined>) {
   const sp = new URLSearchParams()
   Object.entries(params).forEach(([k, v]) => {
     if (v === undefined) return
@@ -34,6 +34,20 @@ export const api = {
     get<{ items: ProjectGroupItem[] }>(`/api/projects?${toQuery(params ?? {})}`),
   projectThreads: (projectId: string, params: { from?: string; to?: string; sort?: string; include_silent?: boolean }) =>
     get<{ items: ThreadItem[] }>(`/api/projects/${projectId}/threads?${toQuery(params)}`),
+  allThreads: (params: {
+    project?: string
+    from?: string
+    to?: string
+    min_tokens?: number
+    max_tokens?: number
+    min_turns?: number
+    max_turns?: number
+    sort?: string
+    direction?: 'asc' | 'desc'
+    limit?: number
+    offset?: number
+    include_silent?: boolean
+  }) => get<AllThreadsResponse>(`/api/threads?${toQuery(params)}`),
   projectWorktrees: (projectId: string, params?: { from?: string; to?: string; include_silent?: boolean }) =>
     get<ProjectWorktreeSeries>(`/api/projects/${projectId}/worktrees?${toQuery(params ?? {})}`),
   threadDetail: (threadId: string, params?: { include_silent?: boolean }) =>

@@ -546,6 +546,49 @@ button:hover {
   background: linear-gradient(90deg, #5068a5, #7388bd);
 }
 
+.pager-row {
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.transcript-list {
+  display: grid;
+  gap: 10px;
+}
+
+.transcript-item {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.transcript-item header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.transcript-item p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.badge-user {
+  background: #fde7de;
+  color: var(--accent);
+}
+
+.badge-assistant {
+  background: #e1f6f3;
+  color: var(--accent-2);
+}
+
 @media (max-width: 760px) {
   .dashboard-shell {
     padding: 16px 10px 24px;
