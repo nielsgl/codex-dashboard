@@ -579,6 +579,16 @@ button:hover {
   white-space: pre-wrap;
 }
 
+.transcript-warning {
+  border: 1px solid #efb09b;
+  background: #fff3ec;
+  color: #7a3724;
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin: 6px 0 10px;
+  font-size: 0.88rem;
+}
+
 .badge-user {
   background: #fde7de;
   color: var(--accent);

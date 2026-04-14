@@ -128,8 +128,11 @@ export type ThreadDetail = {
         timestamp: string
         role: 'user' | 'assistant' | string
         text_redacted: string
+        text_unredacted?: string
       }[]
     } | null
+    can_view_unredacted?: boolean
+    transcript_mode?: 'redacted' | 'unredacted' | string
   }
   timeline: ThreadTimelineItem[]
 }

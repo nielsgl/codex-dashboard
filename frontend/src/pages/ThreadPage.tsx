@@ -12,9 +12,14 @@ export function ThreadPage() {
   const { threadId = '' } = useParams()
   const { includeSilent } = useSilentThreads()
   const [showTranscript, setShowTranscript] = useState(true)
+  const [showUnredacted, setShowUnredacted] = useState(false)
+  const [unredactedNotice, setUnredactedNotice] = useState<string | null>(null)
   const query = useQuery({
-    queryKey: ['thread-detail', threadId, includeSilent],
-    queryFn: () => api.threadDetail(threadId, { include_silent: includeSilent }),
+    queryKey: ['thread-detail', threadId, includeSilent, showUnredacted],
+    queryFn: () => api.threadDetail(threadId, {
+      include_silent: includeSilent,
+      include_unredacted: showUnredacted,
+    }),
     enabled: Boolean(threadId),
   })
 
@@ -45,7 +50,18 @@ export function ThreadPage() {
   const tokenUsage = query.data.thread.token_usage
   const chatBreakdown = query.data.thread.chat_turn_breakdown
   const transcript = query.data.thread.transcript
+  const canViewUnredacted = Boolean(query.data.thread.can_view_unredacted)
+  const transcriptMode = query.data.thread.transcript_mode ?? 'redacted'
   const denominator = tokenUsage?.total_tokens || 1
+
+  function handleToggleUnredacted() {
+    if (!canViewUnredacted) {
+      setUnredactedNotice('Unredacted mode is disabled. Set CODEX_DASHBOARD_UNREDACTED_VIEWING_ENABLED=true and restart backend.')
+      return
+    }
+    setUnredactedNotice(null)
+    setShowUnredacted((prev) => !prev)
+  }
 
   return (
     <main className="dashboard-shell">
@@ -161,16 +177,35 @@ export function ThreadPage() {
 
       <section className="panel">
         <header className="panel-header">
-          <h3>Redacted Transcript</h3>
+          <h3>Transcript</h3>
           <div className="panel-actions">
+            <button
+              type="button"
+              className="ghost-button"
+              onClick={handleToggleUnredacted}
+            >
+              {canViewUnredacted
+                ? (showUnredacted ? 'Use redacted view' : 'Use unredacted view')
+                : 'Unredacted unavailable'}
+            </button>
             <button type="button" className="ghost-button" onClick={() => setShowTranscript((prev) => !prev)}>
               {showTranscript ? 'Hide transcript' : 'Show transcript'}
             </button>
           </div>
         </header>
-        <p>Role, timestamp, and redacted message content</p>
+
+        <p>Role, timestamp, and message content from local telemetry.</p>
+        {canViewUnredacted ? (
+          <p className="transcript-warning">
+            Unredacted mode shows sensitive local content. Do not commit or share captured output.
+          </p>
+        ) : (
+          <p className="state">Unredacted mode is disabled by backend policy.</p>
+        )}
+        {unredactedNotice ? <p className="state">{unredactedNotice}</p> : null}
+
         {!showTranscript ? (
-          <p className="state">Transcript hidden. Unredacted transcript is not available.</p>
+          <p className="state">Transcript hidden.</p>
         ) : transcript?.items?.length ? (
           <div className="transcript-list">
             {transcript.items.map((item, index) => (
@@ -179,13 +214,15 @@ export function ThreadPage() {
                   <span className={'badge badge-' + item.role}>{item.role}</span>
                   <time>{new Date(item.timestamp).toLocaleString()}</time>
                 </header>
-                <p>{item.text_redacted}</p>
+                <p>{showUnredacted && item.text_unredacted ? item.text_unredacted : item.text_redacted}</p>
               </article>
             ))}
           </div>
         ) : (
-          <p className="state">No redacted transcript available for this thread yet.</p>
+          <p className="state">No transcript available for this thread yet.</p>
         )}
+
+        <p className="state">Current mode: {transcriptMode}</p>
       </section>
 
       <section className="two-col">

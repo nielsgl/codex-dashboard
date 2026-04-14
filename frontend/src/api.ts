@@ -50,7 +50,7 @@ export const api = {
   }) => get<AllThreadsResponse>(`/api/threads?${toQuery(params)}`),
   projectWorktrees: (projectId: string, params?: { from?: string; to?: string; include_silent?: boolean }) =>
     get<ProjectWorktreeSeries>(`/api/projects/${projectId}/worktrees?${toQuery(params ?? {})}`),
-  threadDetail: (threadId: string, params?: { include_silent?: boolean }) =>
+  threadDetail: (threadId: string, params?: { include_silent?: boolean; include_unredacted?: boolean }) =>
     get<ThreadDetail>(`/api/threads/${threadId}?${toQuery(params ?? {})}`),
   pricingSnapshots: () => get<{ active_snapshot_id: string | null; items: PricingSnapshot[] }>('/api/pricing/snapshots'),
   pricingSnapshotModels: (snapshotId: string) => get<PricingSnapshotDetail>(`/api/pricing/snapshots/${snapshotId}/models`),
