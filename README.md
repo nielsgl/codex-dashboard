@@ -26,11 +26,16 @@ Deep dives:
 - [Observability Catalog](./docs/codex-intelligence/06-observability-catalog.md)
 - [Evidence Appendix](./docs/codex-intelligence/appendix-evidence.md)
 
-## Redaction Policy
-This repo uses strict redaction for local telemetry documentation:
+## Security & Local Data Handling
+Repository artifacts use strict redaction:
 - No secrets/tokens/credential blobs.
 - No full private prompt/message dumps.
 - Sanitized examples only.
+
+Application runtime behavior:
+- The dashboard runs locally and may provide opt-in visibility into the user's own local telemetry.
+- Redacted display remains the default mode.
+- Unredacted views are local-only and must not be committed or shared.
 
 ## Run The Dashboard
 
@@ -59,6 +64,7 @@ Optional environment variables (prefix `CODEX_DASHBOARD_`):
 - `CODEX_DASHBOARD_APP_DATA_DIR` (default: `~/.codex-dashboard`)
 - `CODEX_DASHBOARD_DUCKDB_PATH` (default: `~/.codex-dashboard/analytics.duckdb`)
 - `CODEX_DASHBOARD_PRICING_SOURCE_URL` (default: `https://openai.com/api/pricing/`)
+- `CODEX_DASHBOARD_UNREDACTED_VIEWING_ENABLED` (default: `false`)
 - `CODEX_DASHBOARD_SCHEDULER_ENABLED` (default: `true`)
 - `CODEX_DASHBOARD_SCHEDULER_CRON` (default hourly: `0 * * * *`)
 

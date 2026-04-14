@@ -84,8 +84,13 @@ For pull requests:
 - Link related issue/task when available.
 - Add before/after snippets or screenshots when changing rendered docs structure.
 
-## Security & Redaction Requirements
-This repository documents telemetry behavior; strict redaction is mandatory:
+## Security & Redaction Policy
+Repository artifacts and documentation require strict redaction:
 - Never commit secrets, tokens, credentials, or full private prompt/message dumps.
 - Sanitize local paths and data samples.
 - Keep examples schema-shaped and non-identifying.
+
+Application runtime behavior is local-user scoped:
+- The local dashboard may provide opt-in access to the user's own unredacted local telemetry.
+- Redacted mode must remain the default.
+- Unredacted views must never be committed, exported, or shared as repository artifacts.
