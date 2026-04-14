@@ -579,6 +579,58 @@ button:hover {
   white-space: pre-wrap;
 }
 
+.transcript-markdown {
+  color: var(--ink);
+}
+
+.transcript-markdown p {
+  margin: 0 0 8px;
+}
+
+.transcript-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+.transcript-markdown ul,
+.transcript-markdown ol {
+  margin: 0 0 8px 20px;
+  padding: 0;
+}
+
+.transcript-markdown li {
+  margin-bottom: 4px;
+}
+
+.transcript-markdown code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  background: #f8eee7;
+  border: 1px solid #edd8cb;
+  border-radius: 6px;
+  padding: 1px 5px;
+  font-size: 0.86em;
+}
+
+.transcript-markdown pre {
+  margin: 0 0 8px;
+  background: #2d221d;
+  border-radius: 8px;
+  padding: 10px;
+  overflow-x: auto;
+}
+
+.transcript-markdown pre code {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  color: #f5ebe2;
+}
+
+.transcript-markdown a {
+  color: var(--accent-2);
+  text-decoration: underline;
+}
+
 .transcript-warning {
   border: 1px solid #efb09b;
   background: #fff3ec;

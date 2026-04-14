@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 
 import { api } from '../api'
 import { LineChart } from '../components/LineChart'
@@ -214,7 +216,11 @@ export function ThreadPage() {
                   <span className={'badge badge-' + item.role}>{item.role}</span>
                   <time>{new Date(item.timestamp).toLocaleString()}</time>
                 </header>
-                <p>{showUnredacted && item.text_unredacted ? item.text_unredacted : item.text_redacted}</p>
+                <div className="transcript-markdown">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                    {showUnredacted && item.text_unredacted ? item.text_unredacted : item.text_redacted}
+                  </ReactMarkdown>
+                </div>
               </article>
             ))}
           </div>
