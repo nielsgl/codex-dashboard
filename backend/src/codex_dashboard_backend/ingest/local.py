@@ -16,9 +16,6 @@ from ..services.normalize import (
 )
 
 # Repository policy requires redaction-safe transcript output.
-REDACTION: bool = True
-
-
 @dataclass
 class ThreadRow:
     thread_id: str
@@ -502,17 +499,16 @@ def _collect_text_fragments(value: object, out: list[str], depth: int = 0) -> No
 
 def _redact_message_text(text: str) -> str:
     redacted = text
-    if REDACTION:
-        lowered = redacted.lower()
-        sensitive_markers = (
-            "<instructions>",
-            "<environment_context>",
-            "execution policy:",
-            "# agents.md",
-            "<turn_aborted>",
-        )
-        if any(marker in lowered for marker in sensitive_markers):
-            return "[REDACTED_SENSITIVE_CONTENT]"
+    lowered = redacted.lower()
+    sensitive_markers = (
+        "<instructions>",
+        "<environment_context>",
+        "execution policy:",
+        "# agents.md",
+        "<turn_aborted>",
+    )
+    if any(marker in lowered for marker in sensitive_markers):
+        return "[REDACTED_SENSITIVE_CONTENT]"
 
     redacted = re.sub(
         r"\b[\w._%+-]+@[\w.-]+\.[A-Za-z]{2,}\b", "[REDACTED_EMAIL]", redacted
@@ -526,16 +522,15 @@ def _redact_message_text(text: str) -> str:
     )
     redacted = re.sub(r"/Users/[\w.\-/]+", "/Users/[REDACTED_PATH]", redacted)
     redacted = re.sub(r"~/(?:[\w.-]+/)*[\w.-]+", "~/[REDACTED_PATH]", redacted)
-    if REDACTION:
-        redacted = re.sub(r"```[\s\S]*?```", "[REDACTED_BLOCK]", redacted)
-        redacted = re.sub(r"<[^>]+>", "", redacted)
-        redacted = re.sub(r"\s+", " ", redacted).strip()
+    redacted = re.sub(r"```[\s\S]*?```", "[REDACTED_BLOCK]", redacted)
+    redacted = re.sub(r"<[^>]+>", "", redacted)
+    redacted = re.sub(r"\s+", " ", redacted).strip()
 
-        if len(redacted) > 280:
-            redacted = redacted[:280].rstrip() + " ...[truncated]"
+    if len(redacted) > 280:
+        redacted = redacted[:280].rstrip() + " ...[truncated]"
 
-        if not redacted:
-            return "[REDACTED_EMPTY]"
+    if not redacted:
+        return "[REDACTED_EMPTY]"
 
     return redacted
 
@@ -549,12 +544,13 @@ def _extract_message_text(payload: dict) -> str:
     merged = "\n".join(fragment for fragment in fragments if fragment)
     if not merged:
         return ""
-    return _redact_message_text(merged)
+    return merged
 
 
 def read_thread_transcript_redacted(
     codex_home: Path,
     thread_id: str,
+    include_unredacted: bool = False,
     max_age_days: int = 3650,
     max_messages: int = 500,
 ) -> dict[str, object] | None:
@@ -611,18 +607,21 @@ def read_thread_transcript_redacted(
                     if role not in {"user", "assistant"}:
                         continue
 
-                    text_redacted = _extract_message_text(payload)
-                    if not text_redacted:
+                    text_unredacted = _extract_message_text(payload)
+                    if not text_unredacted:
                         continue
 
+                    text_redacted = _redact_message_text(text_unredacted)
+
                     ts = _parse_dt(obj.get("timestamp"))
-                    items.append(
-                        {
-                            "timestamp": ts.isoformat().replace("+00:00", "Z"),
-                            "role": role,
-                            "text_redacted": text_redacted,
-                        }
-                    )
+                    item: dict[str, str] = {
+                        "timestamp": ts.isoformat().replace("+00:00", "Z"),
+                        "role": role,
+                        "text_redacted": text_redacted,
+                    }
+                    if include_unredacted:
+                        item["text_unredacted"] = text_unredacted
+                    items.append(item)
         except OSError:
             continue
 

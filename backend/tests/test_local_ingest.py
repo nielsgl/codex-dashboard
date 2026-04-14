@@ -388,12 +388,6 @@ def test_read_thread_transcript_redacted_returns_none_when_no_messages(tmp_path:
 def test_read_thread_transcript_redacted_masks_sensitive_instruction_payloads(
     tmp_path: Path,
 ):
-    from codex_dashboard_backend.ingest.local import REDACTION
-
-    if not REDACTION:
-        assert True
-        return
-
     now = datetime.now(timezone.utc)
     thread_id = "019d723d-c1f2-780f-97fe-f31dbd72ea11"
     rollout_dir = (
@@ -420,3 +414,38 @@ def test_read_thread_transcript_redacted_masks_sensitive_instruction_payloads(
 
     assert result is not None
     assert result["items"][0]["text_redacted"] == "[REDACTED_SENSITIVE_CONTENT]"
+
+
+def test_read_thread_transcript_redacted_can_include_unredacted_text(tmp_path: Path):
+    now = datetime.now(timezone.utc)
+    thread_id = "019d723d-c1f2-780f-97fe-f31dbd72ea12"
+    rollout_dir = (
+        tmp_path
+        / "sessions"
+        / f"{now.year:04d}"
+        / f"{now.month:02d}"
+        / f"{now.day:02d}"
+    )
+    rollout_dir.mkdir(parents=True)
+    rollout_file = rollout_dir / f"rollout-{thread_id}.jsonl"
+    rollout_file.write_text(
+        "\n".join(
+            [
+                f'{{"type":"session_meta","payload":{{"id":"{thread_id}"}}}}',
+                f'{{"timestamp":"{now.strftime("%Y-%m-%dT12:00:00Z")}","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"text":"hello from /Users/alice/code/project"}}]}}}}',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    result = read_thread_transcript_redacted(
+        tmp_path,
+        thread_id,
+        include_unredacted=True,
+    )
+
+    assert result is not None
+    assert "text_unredacted" in result["items"][0]
+    assert "/Users/alice/code/project" in result["items"][0]["text_unredacted"]
+    assert "[REDACTED_PATH]" in result["items"][0]["text_redacted"]

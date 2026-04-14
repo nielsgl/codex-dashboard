@@ -35,3 +35,13 @@ def test_threads_endpoint_accepts_server_side_filters():
     assert response.status_code == 200
     data = response.json()
     assert isinstance(data['items'], list)
+
+
+def test_thread_detail_unredacted_denied_by_default():
+    rows = client.get('/api/threads?limit=1&offset=0').json()['items']
+    if not rows:
+        return
+
+    thread_id = rows[0]['thread_id']
+    response = client.get(f'/api/threads/{thread_id}?include_unredacted=true')
+    assert response.status_code == 403

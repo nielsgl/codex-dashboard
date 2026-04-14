@@ -5,7 +5,7 @@ from datetime import date
 from typing import Literal
 from typing import Optional
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 
 from ..db import ensure_db, get_connection
 from ..config import settings
@@ -13,6 +13,12 @@ from ..ingest.local import read_thread_chat_turn_breakdown, read_thread_token_us
 from ..services.pipeline import pipeline_service
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
+
+
+def _is_local_request(request: Request) -> bool:
+    if request.client is None:
+        return False
+    return request.client.host in {"127.0.0.1", "::1", "localhost"}
 
 
 @router.get("/health")
@@ -760,8 +766,17 @@ def project_worktrees(
 
 
 @router.get("/threads/{thread_id}")
-def thread_detail(thread_id: str, include_silent: bool = Query(True, alias="include_silent")):
+def thread_detail(
+    thread_id: str,
+    request: Request,
+    include_silent: bool = Query(True, alias="include_silent"),
+    include_unredacted: bool = Query(False, alias="include_unredacted"),
+):
     ensure_db()
+    can_view_unredacted = settings.unredacted_viewing_enabled and _is_local_request(request)
+    if include_unredacted and not can_view_unredacted:
+        raise HTTPException(status_code=403, detail="Unredacted transcript viewing is disabled")
+
     with get_connection() as con:
         if not include_silent:
             active = con.execute(
@@ -779,7 +794,11 @@ def thread_detail(thread_id: str, include_silent: bool = Query(True, alias="incl
                 raise HTTPException(status_code=404, detail="Thread filtered by settings")
     token_usage = read_thread_token_usage_from_rollout(settings.codex_home, thread_id)
     chat_turn_breakdown = read_thread_chat_turn_breakdown(settings.codex_home, thread_id)
-    transcript = read_thread_transcript_redacted(settings.codex_home, thread_id)
+    transcript = read_thread_transcript_redacted(
+        settings.codex_home,
+        thread_id,
+        include_unredacted=include_unredacted,
+    )
     with get_connection() as con:
         meta = con.execute(
             """
@@ -832,6 +851,8 @@ def thread_detail(thread_id: str, include_silent: bool = Query(True, alias="incl
             "token_usage": token_usage,
             "chat_turn_breakdown": chat_turn_breakdown,
             "transcript": transcript,
+            "can_view_unredacted": can_view_unredacted,
+            "transcript_mode": "unredacted" if include_unredacted else "redacted",
         },
         "timeline": [
             {
