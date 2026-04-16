@@ -36,6 +36,7 @@ export const api = {
     get<{ items: ThreadItem[] }>(`/api/projects/${projectId}/threads?${toQuery(params)}`),
   allThreads: (params: {
     project?: string
+    project_name?: string
     from?: string
     to?: string
     min_tokens?: number

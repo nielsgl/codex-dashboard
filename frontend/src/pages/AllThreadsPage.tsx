@@ -8,6 +8,16 @@ import { formatNumber, formatUsd } from '../lib/format'
 import { useSilentThreads } from '../state/silentThreads'
 
 const DEFAULT_LIMIT = 25
+const WORKTREE_SEGMENT_RE = /(^|\/)worktrees(\/|$)/i
+
+type ProjectKind = 'worktree' | 'project-root' | 'project-instance'
+
+type ProjectMeta = {
+  projectName: string
+  cwdNormalized: string
+  type: ProjectKind
+  worktreeLabel: string
+}
 
 function toIsoDate(value: Date) {
   return value.toISOString().slice(0, 10)
@@ -27,6 +37,47 @@ function parsePositiveNumber(raw: string | null): number | undefined {
   return parsed
 }
 
+function basename(path: string) {
+  const parts = path.split('/').filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : ''
+}
+
+function isWorktreePath(path: string) {
+  return WORKTREE_SEGMENT_RE.test(path)
+}
+
+function classifyProjectType(cwdNormalized: string, projectName: string): ProjectKind {
+  if (isWorktreePath(cwdNormalized)) return 'worktree'
+  if (basename(cwdNormalized).toLowerCase() === projectName.toLowerCase()) return 'project-root'
+  return 'project-instance'
+}
+
+function worktreeLabel(cwdNormalized: string) {
+  const parts = cwdNormalized.split('/').filter(Boolean)
+  const worktreesIndex = parts.findIndex((part) => part.toLowerCase() === 'worktrees')
+  if (worktreesIndex >= 0 && parts[worktreesIndex + 1]) {
+    return `wt-${parts[worktreesIndex + 1]}`
+  }
+
+  const name = basename(cwdNormalized)
+  return name || 'unknown'
+}
+
+function pickCanonicalProjectId(
+  items: Array<{ projectId: string; projectName: string; cwdNormalized: string }>,
+) {
+  if (!items.length) return ''
+
+  const rootCandidates = items
+    .filter((item) => classifyProjectType(item.cwdNormalized, item.projectName) === 'project-root')
+    .map((item) => item.projectId)
+    .sort((a, b) => a.localeCompare(b))
+
+  if (rootCandidates.length) return rootCandidates[0]
+
+  return [...items].map((item) => item.projectId).sort((a, b) => a.localeCompare(b))[0]
+}
+
 export function AllThreadsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const { includeSilent } = useSilentThreads()
@@ -35,6 +86,7 @@ export function AllThreadsPage() {
   const from = searchParams.get('from') ?? defaultFromDate()
   const to = searchParams.get('to') ?? today
   const project = searchParams.get('project') ?? ''
+  const projectName = searchParams.get('project_name') ?? ''
   const sort = searchParams.get('sort') ?? 'updated'
   const direction = (searchParams.get('direction') as 'asc' | 'desc' | null) ?? 'desc'
   const limit = parsePositiveNumber(searchParams.get('limit')) ?? DEFAULT_LIMIT
@@ -68,9 +120,10 @@ export function AllThreadsPage() {
   })
 
   const query = useQuery({
-    queryKey: ['all-threads', project, from, to, minTokens, maxTokens, minTurns, maxTurns, sort, direction, limit, offset, includeSilent],
+    queryKey: ['all-threads', project, projectName, from, to, minTokens, maxTokens, minTurns, maxTurns, sort, direction, limit, offset, includeSilent],
     queryFn: () => api.allThreads({
       project: project || undefined,
+      project_name: project ? undefined : (projectName || undefined),
       from,
       to,
       min_tokens: minTokens,
@@ -91,10 +144,65 @@ export function AllThreadsPage() {
   const hasPrev = offset > 0
 
   const projectOptions = useMemo(() => {
-    return (projectsQuery.data?.items ?? [])
-      .flatMap((group) => group.worktrees.map((tree) => ({ id: tree.project_id, label: `${group.project_name} (${tree.project_id})` })))
-      .sort((a, b) => a.label.localeCompare(b.label))
+    return Array.from(new Set((projectsQuery.data?.items ?? []).map((group) => group.project_name))).sort((a, b) => a.localeCompare(b))
   }, [projectsQuery.data?.items])
+
+  const projectMetaById = useMemo(() => {
+    const entries = (projectsQuery.data?.items ?? []).flatMap((group) =>
+      group.worktrees.map((tree) => {
+        const type = classifyProjectType(tree.cwd_normalized, group.project_name)
+        return [
+          tree.project_id,
+          {
+            projectName: group.project_name,
+            cwdNormalized: tree.cwd_normalized,
+            type,
+            worktreeLabel: worktreeLabel(tree.cwd_normalized),
+          } satisfies ProjectMeta,
+        ] as const
+      }),
+    )
+
+    return new Map(entries)
+  }, [projectsQuery.data?.items])
+
+  const canonicalProjectIdByName = useMemo(() => {
+    const grouped = new Map<string, Array<{ projectId: string; projectName: string; cwdNormalized: string }>>()
+    for (const group of projectsQuery.data?.items ?? []) {
+      const list = grouped.get(group.project_name) ?? []
+      for (const tree of group.worktrees) {
+        list.push({
+          projectId: tree.project_id,
+          projectName: group.project_name,
+          cwdNormalized: tree.cwd_normalized,
+        })
+      }
+      grouped.set(group.project_name, list)
+    }
+
+    const out = new Map<string, string>()
+    for (const [name, items] of grouped.entries()) {
+      const canonical = pickCanonicalProjectId(items)
+      if (canonical) out.set(name, canonical)
+    }
+    return out
+  }, [projectsQuery.data?.items])
+
+  const worktreeOptions = useMemo(() => {
+    return (projectsQuery.data?.items ?? [])
+      .flatMap((group) =>
+        group.worktrees.map((tree) => ({
+          id: tree.project_id,
+          projectName: group.project_name,
+          label: `${worktreeLabel(tree.cwd_normalized)} (${tree.project_id})`,
+        })),
+      )
+      .filter((option) => {
+        if (!projectName) return true
+        return option.projectName.toLowerCase() === projectName.toLowerCase()
+      })
+      .sort((a, b) => a.label.localeCompare(b.label))
+  }, [projectsQuery.data?.items, projectName])
 
   return (
     <main className="dashboard-shell">
@@ -115,9 +223,29 @@ export function AllThreadsPage() {
         <div className="datatable-controls">
           <label>
             Project
-            <select value={project} onChange={(e) => updateParams({ project: e.target.value })}>
+            <select value={projectName} onChange={(e) => updateParams({ project_name: e.target.value, project: undefined })}>
               <option value="">All projects</option>
               {projectOptions.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </select>
+          </label>
+
+          <label>
+            Worktree
+            <select
+              value={project}
+              onChange={(e) => {
+                const selectedId = e.target.value
+                const selected = worktreeOptions.find((option) => option.id === selectedId)
+                updateParams({
+                  project: selectedId || undefined,
+                  project_name: selected ? selected.projectName : projectName || undefined,
+                })
+              }}
+            >
+              <option value="">All worktrees</option>
+              {worktreeOptions.map((option) => (
                 <option key={option.id} value={option.id}>{option.label}</option>
               ))}
             </select>
@@ -198,6 +326,8 @@ export function AllThreadsPage() {
             <tr>
               <th>Thread</th>
               <th>Project</th>
+              <th>Worktree</th>
+              <th>Type</th>
               <th>Model</th>
               <th>Tokens</th>
               <th>Turns</th>
@@ -214,9 +344,13 @@ export function AllThreadsPage() {
                   <small>{row.thread_id}</small>
                 </td>
                 <td>
-                  <Link to={'/projects/' + row.project_id}>{row.project_name}</Link>
+                  <Link to={'/projects/' + (canonicalProjectIdByName.get(row.project_name) ?? row.project_id)}>{row.project_name}</Link>
+                </td>
+                <td>
+                  <Link to={'/projects/' + row.project_id}>{projectMetaById.get(row.project_id)?.worktreeLabel ?? row.project_id}</Link>
                   <small>{row.project_id}</small>
                 </td>
+                <td>{projectMetaById.get(row.project_id)?.type ?? 'project-instance'}</td>
                 <td>{row.model ?? '-'}</td>
                 <td>{formatNumber(row.tokens_total)}</td>
                 <td>{formatNumber(row.chat_turn_events_total)}</td>
