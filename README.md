@@ -44,6 +44,21 @@ Application runtime behavior:
 - Node.js 20+ and `npm`.
 - Local Codex data available in `~/.codex` (default source for ingestion).
 
+### Unified launcher
+From the repository root, use a single command to run one or both services:
+
+```bash
+scripts/dev.sh all
+```
+
+Alias and single-service modes:
+
+```bash
+scripts/dev.sh both
+scripts/dev.sh backend
+scripts/dev.sh frontend
+```
+
 ### 1) Backend setup (FastAPI + DuckDB)
 ```bash
 cd backend
