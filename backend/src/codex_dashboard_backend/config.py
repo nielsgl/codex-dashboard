@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     unredacted_viewing_enabled: bool = False
     scheduler_enabled: bool = True
     scheduler_cron: str = "0 * * * *"  # hourly
+    api_host: str = "127.0.0.1"
+    api_port: int = 18731
 
 
 settings = Settings()

@@ -46,4 +46,9 @@ app.include_router(router)
 def main() -> None:
     import uvicorn
 
-    uvicorn.run("codex_dashboard_backend.main:app", host="127.0.0.1", port=8000, reload=True)
+    uvicorn.run(
+        "codex_dashboard_backend.main:app",
+        host=settings.api_host,
+        port=settings.api_port,
+        reload=True,
+    )

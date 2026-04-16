@@ -1,6 +1,6 @@
 import type { AllThreadsResponse, Kpis, ModelTimelineItem, PricingCostDiagnostics, PricingSnapshot, PricingSnapshotDetail, ProjectGroupItem, ProjectWorktreeSeries, ThreadDetail, ThreadItem, TimeseriesPoint } from './types'
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
+const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:18731'
 
 function toQuery(params: Record<string, string | number | boolean | undefined>) {
   const sp = new URLSearchParams()
