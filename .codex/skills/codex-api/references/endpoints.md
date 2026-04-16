@@ -27,6 +27,7 @@ Base URL default:
 - GET /threads
   - Params:
     - project
+    - project_name (case-insensitive exact project name, includes all matching project_ids)
     - from, to
     - min_tokens, max_tokens
     - min_turns, max_turns
@@ -36,6 +37,7 @@ Base URL default:
     - include_silent
   - Notes:
     - Default sort=updated and direction=desc.
+    - `project` and `project_name` are mutually exclusive; sending both returns 400.
 - GET /threads/{thread_id}
   - Params: include_silent, include_unredacted
   - Notes:

@@ -33,13 +33,15 @@ Default is http://127.0.0.1:8000/api.
 1. Pick the endpoint using the routing table in references/endpoints.md.
 2. Build the call with scripts/api_client.sh.
 3. Prefer explicit query params over hardcoded assumptions.
-4. For list endpoints, include sensible limit and offset values.
-5. Return a concise summary plus key JSON fields.
+4. When user provides a human project name, prefer `project_name` filtering over requiring a project ID lookup.
+5. For list endpoints, include sensible limit and offset values.
+6. Return a concise summary plus key JSON fields.
 
 ## Endpoint Selection Shortcuts
 - Service status: GET /health
 - Trigger ingest refresh: POST /refresh
 - Latest global threads: GET /threads (defaults sort=updated, direction=desc)
+- Latest threads for named project: GET /threads?project_name=<name>
 - Thread detail: GET /threads/{thread_id}
 - Project thread list: GET /projects/{project_id}/threads
 - KPI summary: GET /kpis
@@ -71,6 +73,12 @@ Latest threads:
 
 ```bash
 scripts/list_threads.sh --limit 20 --offset 0 --sort updated --direction desc
+```
+
+Latest threads for project name:
+
+```bash
+scripts/list_threads.sh --project-name codex-dashboard --limit 20 --offset 0 --sort updated --direction desc
 ```
 
 Thread detail:

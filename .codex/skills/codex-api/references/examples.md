@@ -24,7 +24,13 @@ scripts/kpis.sh --from 2026-04-01 --to 2026-04-14 --include-silent true
 scripts/list_threads.sh --limit 25 --offset 0 --sort updated --direction desc
 ```
 
-## Latest threads for one project
+## Latest threads for one project name
+
+```bash
+scripts/list_threads.sh --project-name codex-dashboard --limit 25 --offset 0 --sort updated --direction desc
+```
+
+## Latest threads for one project ID
 
 ```bash
 scripts/list_threads.sh --project PROJECT_ID --limit 25 --offset 0 --sort updated --direction desc
