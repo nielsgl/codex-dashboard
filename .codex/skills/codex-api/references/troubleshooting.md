@@ -6,7 +6,7 @@ Symptoms:
 - health check does not respond
 
 Checks:
-1. Ensure backend is running on 127.0.0.1:8000.
+1. Ensure backend is running on 127.0.0.1:18731.
 2. Verify base URL env values are correct:
    - CODEX_API_SCHEME
    - CODEX_API_HOST

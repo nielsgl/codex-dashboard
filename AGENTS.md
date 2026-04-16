@@ -20,7 +20,7 @@ Top-level files:
 Backend (`uv` only):
 - Add runtime deps: `uv add <package>`
 - Add dev deps: `uv add --group dev <package>`
-- Run app: `uv run uvicorn codex_dashboard_backend.main:app --reload --host 127.0.0.1 --port 8000`
+- Run app: `uv run uvicorn codex_dashboard_backend.main:app --reload --host 127.0.0.1 --port 18731`
 - Run tests: `uv run pytest`
 - Lint/format/type-check (if configured): `uv run ruff check .`, `uv run ruff format .`, `uv run mypy src`
 

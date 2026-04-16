@@ -54,10 +54,10 @@ uv sync
 Run backend:
 ```bash
 cd backend
-uv run uvicorn codex_dashboard_backend.main:app --host 127.0.0.1 --port 8000 --reload
+uv run uvicorn codex_dashboard_backend.main:app --host 127.0.0.1 --port 18731 --reload
 ```
 
-Backend API base URL: `http://127.0.0.1:8000`
+Backend API base URL: `http://127.0.0.1:18731`
 
 Optional environment variables (prefix `CODEX_DASHBOARD_`):
 - `CODEX_DASHBOARD_CODEX_HOME` (default: `~/.codex`)
@@ -67,6 +67,8 @@ Optional environment variables (prefix `CODEX_DASHBOARD_`):
 - `CODEX_DASHBOARD_UNREDACTED_VIEWING_ENABLED` (default: `false`)
 - `CODEX_DASHBOARD_SCHEDULER_ENABLED` (default: `true`)
 - `CODEX_DASHBOARD_SCHEDULER_CRON` (default hourly: `0 * * * *`)
+- `CODEX_DASHBOARD_API_HOST` (default: `127.0.0.1`)
+- `CODEX_DASHBOARD_API_PORT` (default: `18731`)
 
 ### 2) Frontend setup (React + Vite + ECharts)
 ```bash
@@ -86,7 +88,7 @@ Frontend URL: `http://127.0.0.1:5173`
 After both services are running, trigger a manual refresh to ingest telemetry and compute analytics:
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/refresh
+curl -X POST http://127.0.0.1:18731/api/refresh
 ```
 
 Then reload the frontend to see populated KPIs/charts.

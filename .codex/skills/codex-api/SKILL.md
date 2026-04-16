@@ -1,7 +1,7 @@
 ---
 name: codex-api
 description: Use when a task needs interaction with the codex-dashboard backend API, such as checking health, refreshing data, reading KPIs, listing latest threads, fetching thread details, querying projects, or investigating pricing diagnostics. Do not use for frontend-only styling work, database migrations, or unrelated shell automation.
-compatibility: Requires curl and local network access to http://127.0.0.1:8000 by default.
+compatibility: Requires curl and local network access to http://127.0.0.1:18731 by default.
 metadata:
   owner: codex-dashboard
   version: "1.0"
@@ -25,7 +25,7 @@ Do not use this skill when the task is strictly frontend styling, repository pol
 
 ## Preflight
 1. Confirm backend endpoint base URL.
-Default is http://127.0.0.1:8000/api.
+Default is http://127.0.0.1:18731/api.
 2. If calls fail, run a health check first.
 3. If health fails, report the issue clearly and include the failing endpoint.
 
