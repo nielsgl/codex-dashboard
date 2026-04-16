@@ -37,6 +37,57 @@ def test_threads_endpoint_accepts_server_side_filters():
     assert isinstance(data['items'], list)
 
 
+def test_threads_endpoint_filters_by_project_name_case_insensitive():
+    base = client.get('/api/threads?limit=1&offset=0')
+    assert base.status_code == 200
+    items = base.json()['items']
+    if not items:
+        return
+
+    project_name = items[0]['project_name']
+    response = client.get('/api/threads', params={'project_name': project_name.upper(), 'limit': 100})
+    assert response.status_code == 200
+
+    filtered = response.json()['items']
+    for row in filtered:
+        assert row['project_name'].lower() == project_name.lower()
+
+
+def test_threads_endpoint_project_name_filter_spans_matching_project_ids():
+    project_groups = client.get('/api/projects').json()['items']
+    if not project_groups:
+        return
+
+    candidate = None
+    for group in project_groups:
+        if len(group.get('worktrees', [])) > 1:
+            candidate = group
+            break
+    if candidate is None:
+        return
+
+    response = client.get('/api/threads', params={'project_name': candidate['project_name'], 'limit': 500})
+    assert response.status_code == 200
+    rows = response.json()['items']
+    if not rows:
+        return
+
+    ids = {row['project_id'] for row in rows}
+    expected_ids = {tree['project_id'] for tree in candidate['worktrees']}
+    assert ids.issubset(expected_ids)
+
+
+def test_threads_endpoint_rejects_project_and_project_name_together():
+    rows = client.get('/api/threads?limit=1&offset=0').json()['items']
+    if not rows:
+        return
+
+    row = rows[0]
+    response = client.get('/api/threads', params={'project': row['project_id'], 'project_name': row['project_name']})
+    assert response.status_code == 400
+    assert "either 'project' or 'project_name'" in response.json()['detail']
+
+
 def test_thread_detail_unredacted_denied_by_default():
     rows = client.get('/api/threads?limit=1&offset=0').json()['items']
     if not rows:

@@ -570,6 +570,7 @@ def project_threads(
 @router.get("/threads")
 def threads(
     project: Optional[str] = None,
+    project_name: Optional[str] = None,
     from_date: Optional[date] = Query(None, alias="from"),
     to_date: Optional[date] = Query(None, alias="to"),
     min_tokens: Optional[float] = None,
@@ -583,6 +584,9 @@ def threads(
     include_silent: bool = Query(True, alias="include_silent"),
 ) -> dict:
     ensure_db()
+
+    if project and project_name:
+        raise HTTPException(status_code=400, detail="Use either 'project' or 'project_name', not both")
 
     order_field = {
         "cost": "cost_usd",
@@ -599,6 +603,9 @@ def threads(
     if project:
         where_filters.append("t.project_id = ?")
         params.append(project)
+    if project_name:
+        where_filters.append("LOWER(COALESCE(p.project_name, '')) = LOWER(?)")
+        params.append(project_name)
     if from_date:
         where_filters.append("CAST(t.updated_at AS DATE) >= ?")
         params.append(from_date)
