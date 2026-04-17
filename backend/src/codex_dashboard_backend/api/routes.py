@@ -211,7 +211,11 @@ def timeseries(
 
 
 @router.get("/projects")
-def projects(include_silent: bool = Query(True, alias="include_silent")) -> dict:
+def projects(
+    include_silent: bool = Query(True, alias="include_silent"),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+) -> dict:
     ensure_db()
     with get_connection() as con:
         if include_silent:
@@ -324,7 +328,9 @@ def projects(include_silent: bool = Query(True, alias="include_silent")) -> dict
         entry["worktrees"].sort(key=lambda tree: tree["estimated_cost_usd"], reverse=True)
 
     items = sorted(grouped.values(), key=lambda row: row["estimated_cost_usd"], reverse=True)
-    return {"items": items}
+    total = len(items)
+    paged_items = items[offset: offset + limit]
+    return {"total": total, "limit": limit, "offset": offset, "items": paged_items}
 
 
 def _project_worktree_rollups(project_name: str):
@@ -493,6 +499,8 @@ def project_threads(
     to_date: Optional[date] = Query(None, alias="to"),
     sort: Literal["cost", "tokens", "updated"] = "cost",
     include_silent: bool = Query(True, alias="include_silent"),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
 ):
     ensure_db()
 
@@ -509,6 +517,20 @@ def project_threads(
 
     with get_connection() as con:
         if include_silent:
+            total = con.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM (
+                  SELECT t.thread_id
+                  FROM dim_thread t
+                  LEFT JOIN fact_thread_usage_daily u ON u.thread_id = t.thread_id
+                  LEFT JOIN fact_thread_cost_daily c ON c.thread_id = t.thread_id AND c.date = u.date
+                  WHERE {' AND '.join(filters)}
+                  GROUP BY 1
+                ) grouped
+                """,
+                params,
+            ).fetchone()[0]
             rows = con.execute(
                 f"""
                 SELECT t.thread_id, t.title_redacted, t.updated_at,
@@ -522,10 +544,33 @@ def project_threads(
                 WHERE {' AND '.join(filters)}
                 GROUP BY 1,2,3
                 ORDER BY {order}
+                LIMIT ? OFFSET ?
                 """,
-                params,
+                [*params, limit, offset],
             ).fetchall()
         else:
+            total = con.execute(
+                f"""
+                WITH active_threads AS (
+                  SELECT thread_id
+                  FROM fact_thread_usage_daily
+                  GROUP BY thread_id
+                  HAVING SUM(COALESCE(message_events, 0)) > 0
+                     OR SUM(COALESCE(chat_turn_events, 0)) > 0
+                )
+                SELECT COUNT(*)
+                FROM (
+                  SELECT t.thread_id
+                  FROM dim_thread t
+                  JOIN active_threads a ON a.thread_id = t.thread_id
+                  LEFT JOIN fact_thread_usage_daily u ON u.thread_id = t.thread_id
+                  LEFT JOIN fact_thread_cost_daily c ON c.thread_id = t.thread_id AND c.date = u.date
+                  WHERE {' AND '.join(filters)}
+                  GROUP BY 1
+                ) grouped
+                """,
+                params,
+            ).fetchone()[0]
             rows = con.execute(
                 f"""
                 WITH active_threads AS (
@@ -547,11 +592,15 @@ def project_threads(
                 WHERE {' AND '.join(filters)}
                 GROUP BY 1,2,3
                 ORDER BY {order}
+                LIMIT ? OFFSET ?
                 """,
-                params,
+                [*params, limit, offset],
             ).fetchall()
 
     return {
+        "total": int(total or 0),
+        "limit": limit,
+        "offset": offset,
         "items": [
             {
                 "thread_id": r[0],
