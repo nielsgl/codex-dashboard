@@ -36,10 +36,10 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-addopts = "--cov=codex_dashboard_backend --cov-report=term-missing"
+addopts = "--cov=src/codex_dashboard_backend/api --cov-report=term-missing"
 
 [tool.coverage.run]
-source = ["codex_dashboard_backend"]
+source = ["codex_dashboard_backend.api"]
 branch = true
 
 [tool.coverage.report]
