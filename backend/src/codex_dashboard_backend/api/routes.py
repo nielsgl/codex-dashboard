@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 from typing import Literal
 from typing import Optional
@@ -13,6 +14,11 @@ from ..ingest.local import read_thread_chat_turn_breakdown, read_thread_token_us
 from ..services.pipeline import pipeline_service
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
+TOOL_SIGNAL_RE = re.compile(
+    r"\b(exec_command|write_stdin|apply_patch|uv run|npm run|pytest|ruff|git (?:status|diff|add|commit|push|pull))\b",
+    re.IGNORECASE,
+)
+APPLY_PATCH_SIGNAL_RE = re.compile(r"\bapply_patch\b|\*\*\* Begin Patch", re.IGNORECASE)
 
 
 def _is_local_request(request: Request) -> bool:
@@ -925,6 +931,140 @@ def thread_detail(
             }
             for r in ts
         ],
+    }
+
+
+def _text_excerpt(text: str, max_len: int = 180) -> str:
+    compact = " ".join((text or "").split())
+    if len(compact) <= max_len:
+        return compact
+    return compact[: max_len - 1] + "…"
+
+
+def _is_question_like(text: str) -> bool:
+    value = (text or "").strip()
+    if not value:
+        return False
+    if "?" in value:
+        return True
+    lower = value.lower()
+    return lower.startswith(("could you", "can you", "would you", "should we", "do you want"))
+
+
+def _workflow_diagnostics_from_transcript(transcript: dict | None) -> dict:
+    items = (transcript or {}).get("items") or []
+    assistant_question_streak = 0
+    last_assistant_message_is_question = False
+    question_samples: list[str] = []
+    tool_signal_samples: list[str] = []
+    apply_patch_samples: list[str] = []
+
+    for item in items:
+        text = item.get("text_redacted") if isinstance(item, dict) else ""
+        if not isinstance(text, str):
+            continue
+        if TOOL_SIGNAL_RE.search(text):
+            if len(tool_signal_samples) < 3:
+                tool_signal_samples.append(_text_excerpt(text))
+        if APPLY_PATCH_SIGNAL_RE.search(text):
+            if len(apply_patch_samples) < 3:
+                apply_patch_samples.append(_text_excerpt(text))
+
+    for item in reversed(items):
+        role = (item.get("role") if isinstance(item, dict) else "") or ""
+        text = item.get("text_redacted") if isinstance(item, dict) else ""
+        if not isinstance(text, str):
+            continue
+        if role == "assistant":
+            last_assistant_message_is_question = _is_question_like(text)
+            break
+
+    for item in reversed(items):
+        role = (item.get("role") if isinstance(item, dict) else "") or ""
+        text = item.get("text_redacted") if isinstance(item, dict) else ""
+        if not isinstance(text, str):
+            continue
+        if role != "assistant":
+            if assistant_question_streak > 0:
+                break
+            continue
+        if _is_question_like(text):
+            assistant_question_streak += 1
+            if len(question_samples) < 3:
+                question_samples.append(_text_excerpt(text))
+        else:
+            break
+
+    has_tool_execution_signal = bool(tool_signal_samples)
+    has_apply_patch_signal = bool(apply_patch_samples)
+
+    if assistant_question_streak >= 2 and not has_tool_execution_signal:
+        classification = "stalled_question_loop"
+    elif last_assistant_message_is_question and not has_tool_execution_signal:
+        classification = "question_heavy_no_tools"
+    else:
+        classification = "healthy_or_unknown"
+
+    return {
+        "classification": classification,
+        "assistant_question_streak": assistant_question_streak,
+        "last_assistant_message_is_question": last_assistant_message_is_question,
+        "has_tool_execution_signal": has_tool_execution_signal,
+        "has_apply_patch_signal": has_apply_patch_signal,
+        "evidence": {
+            "question_samples": question_samples,
+            "tool_signal_samples": tool_signal_samples,
+            "apply_patch_samples": apply_patch_samples,
+        },
+    }
+
+
+@router.get("/diagnostics/workflow/stalled-threads")
+def diagnostics_workflow_stalled_threads(
+    project: Optional[str] = None,
+    project_name: Optional[str] = None,
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+    include_silent: bool = Query(True, alias="include_silent"),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+) -> dict:
+    base = threads(
+        project=project,
+        project_name=project_name,
+        from_date=from_date,
+        to_date=to_date,
+        sort="updated",
+        direction="desc",
+        limit=limit,
+        offset=offset,
+        include_silent=include_silent,
+    )
+
+    diagnostic_items = []
+    for row in base["items"]:
+        transcript = read_thread_transcript_redacted(
+            settings.codex_home,
+            row["thread_id"],
+            include_unredacted=False,
+        )
+        diagnostics = _workflow_diagnostics_from_transcript(transcript)
+        diagnostic_items.append(
+            {
+                "thread_id": row["thread_id"],
+                "project_id": row["project_id"],
+                "project_name": row["project_name"],
+                "title_redacted": row["title_redacted"],
+                "updated_at": row["updated_at"],
+                **diagnostics,
+            }
+        )
+
+    return {
+        "total": base["total"],
+        "limit": base["limit"],
+        "offset": base["offset"],
+        "items": diagnostic_items,
     }
 
 
