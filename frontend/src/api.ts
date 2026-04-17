@@ -1,4 +1,16 @@
-import type { AllThreadsResponse, Kpis, ModelTimelineItem, PricingCostDiagnostics, PricingSnapshot, PricingSnapshotDetail, ProjectGroupItem, ProjectWorktreeSeries, ThreadDetail, ThreadItem, TimeseriesPoint } from './types'
+import type {
+  AllThreadsResponse,
+  Kpis,
+  ModelTimelineItem,
+  PaginatedProjectsResponse,
+  PaginatedThreadItemsResponse,
+  PricingCostDiagnostics,
+  PricingSnapshot,
+  PricingSnapshotDetail,
+  ProjectWorktreeSeries,
+  ThreadDetail,
+  TimeseriesPoint,
+} from './types'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:18731'
 
@@ -31,9 +43,9 @@ export const api = {
   timeseries: (params: { metric: string; grain: string; from?: string; to?: string; project?: string; include_silent?: boolean }) =>
     get<{ points: TimeseriesPoint[] }>(`/api/timeseries?${toQuery(params)}`),
   projects: (params?: { include_silent?: boolean }) =>
-    get<{ items: ProjectGroupItem[] }>(`/api/projects?${toQuery(params ?? {})}`),
+    get<PaginatedProjectsResponse>(`/api/projects?${toQuery(params ?? {})}`),
   projectThreads: (projectId: string, params: { from?: string; to?: string; sort?: string; include_silent?: boolean }) =>
-    get<{ items: ThreadItem[] }>(`/api/projects/${projectId}/threads?${toQuery(params)}`),
+    get<PaginatedThreadItemsResponse>(`/api/projects/${projectId}/threads?${toQuery(params)}`),
   allThreads: (params: {
     project?: string
     project_name?: string

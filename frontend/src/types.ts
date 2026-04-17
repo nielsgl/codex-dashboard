@@ -51,6 +51,13 @@ export type ProjectWorktreeSeries = {
   }
 }
 
+export type PaginatedProjectsResponse = {
+  total: number
+  limit: number
+  offset: number
+  items: ProjectGroupItem[]
+}
+
 export type ThreadItem = {
   thread_id: string
   title_redacted: string
@@ -59,6 +66,13 @@ export type ThreadItem = {
   cost_usd: number
   cost_confidence: 'estimated' | 'reported' | 'reconciled' | string
   model: string | null
+}
+
+export type PaginatedThreadItemsResponse = {
+  total: number
+  limit: number
+  offset: number
+  items: ThreadItem[]
 }
 
 export type AllThreadsItem = ThreadItem & {
