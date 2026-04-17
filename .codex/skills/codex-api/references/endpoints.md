@@ -50,7 +50,7 @@ Base URL default:
 - GET /pricing/snapshots
 - GET /pricing/snapshots/{snapshot_id}/models
 - GET /pricing/model-timeline
-  - Params: provider, model
+  - Params: model
 - POST /pricing/backfill
 - GET /pricing/cost-diagnostics
 
