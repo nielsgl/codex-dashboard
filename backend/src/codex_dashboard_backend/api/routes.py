@@ -11,7 +11,12 @@ from starlette.websockets import WebSocketDisconnect
 
 from ..db import ensure_db, get_connection
 from ..config import settings
-from ..ingest.local import read_thread_chat_turn_breakdown, read_thread_token_usage_from_rollout, read_thread_transcript_redacted
+from ..ingest.local import (
+    read_latest_session_cwd_map,
+    read_thread_chat_turn_breakdown,
+    read_thread_token_usage_from_rollout,
+    read_thread_transcript_redacted,
+)
 from ..services.live_refresh import LiveRefreshCoordinator
 from ..services.pipeline import pipeline_service
 
@@ -578,16 +583,17 @@ def project_threads(
             ).fetchone()[0]
             rows = con.execute(
                 f"""
-                SELECT t.thread_id, t.title_redacted, t.updated_at,
+                SELECT t.thread_id, p.cwd_normalized AS session_directory, t.title_redacted, t.updated_at,
                        SUM(u.tokens_total) AS tokens,
                        SUM(c.estimated_cost_usd) AS cost,
                        MAX(c.cost_confidence) AS cost_confidence,
                        MAX(t.model) AS model
                 FROM dim_thread t
+                LEFT JOIN dim_project p ON p.project_id = t.project_id
                 LEFT JOIN fact_thread_usage_daily u ON u.thread_id = t.thread_id
                 LEFT JOIN fact_thread_cost_daily c ON c.thread_id = t.thread_id AND c.date = u.date
                 WHERE {' AND '.join(filters)}
-                GROUP BY 1,2,3
+                GROUP BY 1,2,3,4
                 ORDER BY {order}
                 LIMIT ? OFFSET ?
                 """,
@@ -625,40 +631,46 @@ def project_threads(
                   HAVING SUM(COALESCE(message_events, 0)) > 0
                      OR SUM(COALESCE(chat_turn_events, 0)) > 0
                 )
-                SELECT t.thread_id, t.title_redacted, t.updated_at,
+                SELECT t.thread_id, p.cwd_normalized AS session_directory, t.title_redacted, t.updated_at,
                        SUM(u.tokens_total) AS tokens,
                        SUM(c.estimated_cost_usd) AS cost,
                        MAX(c.cost_confidence) AS cost_confidence,
                        MAX(t.model) AS model
                 FROM dim_thread t
                 JOIN active_threads a ON a.thread_id = t.thread_id
+                LEFT JOIN dim_project p ON p.project_id = t.project_id
                 LEFT JOIN fact_thread_usage_daily u ON u.thread_id = t.thread_id
                 LEFT JOIN fact_thread_cost_daily c ON c.thread_id = t.thread_id AND c.date = u.date
                 WHERE {' AND '.join(filters)}
-                GROUP BY 1,2,3
+                GROUP BY 1,2,3,4
                 ORDER BY {order}
                 LIMIT ? OFFSET ?
                 """,
                 [*params, limit, offset],
             ).fetchall()
 
-    return {
+    payload = {
         "total": int(total or 0),
         "limit": limit,
         "offset": offset,
-        "items": [
-            {
-                "thread_id": r[0],
-                "title_redacted": r[1],
-                "updated_at": str(r[2]),
-                "tokens_total": float(r[3] or 0),
-                "cost_usd": float(r[4] or 0),
-                "cost_confidence": r[5] or "estimated",
-                "model": r[6],
-            }
-            for r in rows
-        ]
+        "items": [],
     }
+    thread_ids = [str(r[0]) for r in rows]
+    session_dirs = read_latest_session_cwd_map(settings.codex_home, thread_ids=thread_ids)
+    payload["items"] = [
+        {
+            "thread_id": r[0],
+            "session_directory": session_dirs.get(str(r[0]), r[1]),
+            "title_redacted": r[2],
+            "updated_at": str(r[3]),
+            "tokens_total": float(r[4] or 0),
+            "cost_usd": float(r[5] or 0),
+            "cost_confidence": r[6] or "estimated",
+            "model": r[7],
+        }
+        for r in rows
+    ]
+    return payload
 
 
 @router.get("/threads")
@@ -739,6 +751,7 @@ def threads(
           SELECT t.thread_id,
                  t.project_id,
                  COALESCE(p.project_name, 'unknown') AS project_name,
+                 p.cwd_normalized AS session_directory,
                  t.title_redacted,
                  t.created_at,
                  t.updated_at,
@@ -753,7 +766,7 @@ def threads(
           LEFT JOIN fact_thread_usage_daily u ON u.thread_id = t.thread_id
           LEFT JOIN fact_thread_cost_daily c ON c.thread_id = t.thread_id AND c.date = u.date
           WHERE {' AND '.join(where_filters)}
-          GROUP BY t.thread_id, t.project_id, p.project_name, t.title_redacted, t.created_at, t.updated_at
+          GROUP BY t.thread_id, t.project_id, p.project_name, p.cwd_normalized, t.title_redacted, t.created_at, t.updated_at
           HAVING {' AND '.join(having_filters)}
         )
     """
@@ -774,6 +787,7 @@ def threads(
             SELECT thread_id,
                    project_id,
                    project_name,
+                   session_directory,
                    title_redacted,
                    created_at,
                    updated_at,
@@ -789,27 +803,32 @@ def threads(
             [*params, limit, offset],
         ).fetchall()
 
-    return {
+    payload = {
         "total": int(total_row[0] or 0),
         "limit": limit,
         "offset": offset,
-        "items": [
-            {
-                "thread_id": r[0],
-                "project_id": r[1],
-                "project_name": r[2],
-                "title_redacted": r[3],
-                "created_at": str(r[4]),
-                "updated_at": str(r[5]),
-                "tokens_total": float(r[6] or 0),
-                "chat_turn_events_total": int(r[7] or 0),
-                "cost_usd": float(r[8] or 0),
-                "cost_confidence": r[9] or "estimated",
-                "model": r[10],
-            }
-            for r in rows
-        ],
+        "items": [],
     }
+    thread_ids = [str(r[0]) for r in rows]
+    session_dirs = read_latest_session_cwd_map(settings.codex_home, thread_ids=thread_ids)
+    payload["items"] = [
+        {
+            "thread_id": r[0],
+            "project_id": r[1],
+            "project_name": r[2],
+            "session_directory": session_dirs.get(str(r[0]), r[3]),
+            "title_redacted": r[4],
+            "created_at": str(r[5]),
+            "updated_at": str(r[6]),
+            "tokens_total": float(r[7] or 0),
+            "chat_turn_events_total": int(r[8] or 0),
+            "cost_usd": float(r[9] or 0),
+            "cost_confidence": r[10] or "estimated",
+            "model": r[11],
+        }
+        for r in rows
+    ]
+    return payload
 
 
 @router.get("/projects/{project_id}/worktrees")
@@ -900,6 +919,7 @@ def thread_detail(
         thread_id,
         include_unredacted=include_unredacted,
     )
+    latest_session_dir = read_latest_session_cwd_map(settings.codex_home, thread_ids=[thread_id]).get(thread_id)
     with get_connection() as con:
         meta = con.execute(
             """
@@ -940,7 +960,7 @@ def thread_detail(
             "thread_id": meta[0],
             "project_id": meta[1],
             "project_name": meta[2],
-            "session_directory": meta[3],
+            "session_directory": latest_session_dir or meta[3],
             "title_redacted": meta[4],
             "source": meta[5],
             "model_provider": meta[6],

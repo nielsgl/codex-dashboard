@@ -25,6 +25,7 @@ def test_threads_endpoint_returns_paginated_payload_shape(monkeypatch):
     if data['items']:
         row = data['items'][0]
         assert 'thread_id' in row
+        assert 'session_directory' in row
         assert 'project_id' in row
         assert 'project_name' in row
         assert 'updated_at' in row

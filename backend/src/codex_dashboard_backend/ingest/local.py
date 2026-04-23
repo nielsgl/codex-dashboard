@@ -638,6 +638,63 @@ def read_thread_transcript_redacted(
     }
 
 
+def read_latest_session_cwd_map(
+    codex_home: Path,
+    thread_ids: Iterable[str] | None = None,
+    max_age_days: int = 3650,
+) -> dict[str, str]:
+    sessions_root = codex_home / "sessions"
+    if not sessions_root.exists():
+        return {}
+
+    thread_filter = set(thread_ids) if thread_ids is not None else None
+    cutoff = datetime.now(timezone.utc).date() - timedelta(days=max_age_days)
+    latest_by_thread: dict[str, tuple[datetime, str]] = {}
+
+    for rollout_path in sorted(sessions_root.rglob("*.jsonl"), reverse=True):
+        day = _session_day(rollout_path, sessions_root)
+        if day and day < cutoff:
+            continue
+
+        file_thread_id = _thread_id_from_rollout_path(rollout_path)
+
+        try:
+            with rollout_path.open("r", encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+
+                    if obj.get("type") != "session_meta":
+                        continue
+
+                    payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else None
+                    candidate = payload.get("id") if payload else None
+                    if isinstance(candidate, str):
+                        file_thread_id = candidate
+
+                    if not file_thread_id:
+                        continue
+                    if thread_filter is not None and file_thread_id not in thread_filter:
+                        continue
+
+                    cwd_raw = payload.get("cwd") if payload and isinstance(payload.get("cwd"), str) else None
+                    if not cwd_raw:
+                        continue
+
+                    ts = _parse_dt(obj.get("timestamp"))
+                    previous = latest_by_thread.get(file_thread_id)
+                    if previous is None or ts >= previous[0]:
+                        latest_by_thread[file_thread_id] = (ts, cwd_raw)
+        except OSError:
+            continue
+
+    return {thread_id: value[1] for thread_id, value in latest_by_thread.items()}
+
+
 def _to_int(value: object, default: int = 0) -> int:
     try:
         return int(value)  # type: ignore[arg-type]

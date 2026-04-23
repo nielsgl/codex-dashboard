@@ -60,6 +60,7 @@ export type PaginatedProjectsResponse = {
 
 export type ThreadItem = {
   thread_id: string
+  session_directory?: string | null
   title_redacted: string
   updated_at: string
   tokens_total: number

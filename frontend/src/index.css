@@ -502,7 +502,7 @@ button:hover {
 .metadata-grid {
   display: grid;
   gap: 10px;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
 }
 
 .metadata-grid div {
@@ -510,6 +510,7 @@ button:hover {
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 8px;
+  min-width: 0;
 }
 
 .metadata-grid span {
@@ -519,7 +520,11 @@ button:hover {
 }
 
 .metadata-grid strong {
+  display: block;
   font-size: 0.96rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.35;
 }
 
 .state {

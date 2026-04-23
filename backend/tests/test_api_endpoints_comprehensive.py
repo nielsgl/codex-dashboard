@@ -158,6 +158,11 @@ def _configure_env(tmp_path: Path, monkeypatch, seed: bool):
         "read_thread_transcript_redacted",
         lambda codex_home, thread_id, include_unredacted=False: _mock_transcript(thread_id),
     )
+    monkeypatch.setattr(
+        routes_module,
+        "read_latest_session_cwd_map",
+        lambda codex_home, thread_ids=None, max_age_days=3650: {},
+    )
 
     ensure_db()
     if seed:
@@ -263,12 +268,18 @@ def test_projects_and_project_threads_paginated_contract(tmp_path: Path, monkeyp
 
 def test_threads_and_thread_detail_contract_and_conflicts(tmp_path: Path, monkeypatch):
     _configure_env(tmp_path, monkeypatch, seed=True)
+    monkeypatch.setattr(
+        routes_module,
+        "read_latest_session_cwd_map",
+        lambda codex_home, thread_ids=None, max_age_days=3650: {"t-root": "/Users/<user>/code/symphony/.symphony/workspaces/NIE-12"},
+    )
     with _new_client() as client:
         by_project_name = client.get("/api/threads?project_name=SYMPHONY&limit=10&sort=updated&direction=desc")
         assert by_project_name.status_code == 200
         _assert_paginated(by_project_name.json())
         for row in by_project_name.json()["items"]:
             assert row["project_name"].lower() == "symphony"
+            assert "session_directory" in row
         by_project_filtered = client.get(
             "/api/threads?project=proj-root&min_tokens=0&max_tokens=2000&min_turns=0&max_turns=10&sort=tokens&direction=asc"
         )
@@ -284,6 +295,7 @@ def test_threads_and_thread_detail_contract_and_conflicts(tmp_path: Path, monkey
         assert detail.status_code == 200
         body = detail.json()
         assert body["thread"]["thread_id"] == "t-root"
+        assert body["thread"]["session_directory"] == "/Users/<user>/code/symphony/.symphony/workspaces/NIE-12"
         assert "transcript" in body["thread"]
         assert isinstance(body["timeline"], list)
 
