@@ -74,6 +74,16 @@ uv run uvicorn codex_dashboard_backend.main:app --host 127.0.0.1 --port 18731 --
 
 Backend API base URL: `http://127.0.0.1:18731`
 
+Interactive API docs (when backend is running):
+- Swagger UI: `http://127.0.0.1:18731/docs`
+- ReDoc: `http://127.0.0.1:18731/redoc`
+- OpenAPI JSON: `http://127.0.0.1:18731/openapi.json`
+- Live refresh WebSocket: `ws://127.0.0.1:18731/api/events/ws`
+
+Endpoint catalog reference:
+- [Backend API README](./backend/README.md)
+- [Skill endpoint catalog](./.codex/skills/codex-api/references/endpoints.md)
+
 Optional environment variables (prefix `CODEX_DASHBOARD_`):
 - `CODEX_DASHBOARD_CODEX_HOME` (default: `~/.codex`)
 - `CODEX_DASHBOARD_APP_DATA_DIR` (default: `~/.codex-dashboard`)
@@ -82,6 +92,9 @@ Optional environment variables (prefix `CODEX_DASHBOARD_`):
 - `CODEX_DASHBOARD_UNREDACTED_VIEWING_ENABLED` (default: `false`)
 - `CODEX_DASHBOARD_SCHEDULER_ENABLED` (default: `true`)
 - `CODEX_DASHBOARD_SCHEDULER_CRON` (default hourly: `0 * * * *`)
+- `CODEX_DASHBOARD_LIVE_REFRESH_ENABLED` (default: `true`)
+- `CODEX_DASHBOARD_LIVE_REFRESH_INTERVAL_SECONDS` (default: `10`)
+- `CODEX_DASHBOARD_LIVE_REFRESH_STARTUP_DELAY_SECONDS` (default: `10`)
 - `CODEX_DASHBOARD_API_HOST` (default: `127.0.0.1`)
 - `CODEX_DASHBOARD_API_PORT` (default: `18731`)
 
@@ -98,6 +111,9 @@ npm run dev -- --host 127.0.0.1 --port 5173
 ```
 
 Frontend URL: `http://127.0.0.1:5173`
+
+Frontend-specific docs:
+- [Frontend README](./frontend/README.md)
 
 ### 3) First refresh / ingest
 After both services are running, trigger a manual refresh to ingest telemetry and compute analytics:

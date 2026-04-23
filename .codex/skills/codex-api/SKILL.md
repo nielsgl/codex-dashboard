@@ -41,6 +41,7 @@ Default is http://127.0.0.1:18731/api.
 ## Endpoint Selection Shortcuts
 - Service status: GET /health
 - Trigger ingest refresh: POST /refresh
+- Live refresh stream: GET /events/ws (WebSocket)
 - Latest global threads: GET /threads (defaults sort=updated, direction=desc)
 - Latest threads for named project: GET /threads?project_name=<name>
 - Project groups/worktrees: GET /projects and GET /projects/{project_id}/worktrees

@@ -8,6 +8,13 @@ Base URL default:
   - Purpose: API readiness and latest run metadata.
 - POST /refresh
   - Purpose: Trigger pipeline refresh run.
+  - Notes:
+    - Returns `status=success` with `run_id` when run executes.
+    - Returns `status=skipped` when a refresh is already running (single-flight guard).
+- GET /events/ws (WebSocket)
+  - Purpose: Live refresh events for UI auto-update.
+  - Event types: refresh_started, refresh_completed, refresh_failed.
+  - Payload fields: event_type, timestamp, run_id, status, source, optional error.
 
 ## Dashboard Metrics
 - GET /kpis

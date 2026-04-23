@@ -68,3 +68,16 @@ Action:
 1. Run script without args to inspect usage where supported.
 2. Pass endpoint query fields through supported flags only.
 3. Fall back to scripts/api_client.sh for custom calls.
+
+## No live updates in UI
+Symptoms:
+- Dashboard does not auto-refresh until manual refresh button is clicked.
+
+Checks:
+1. Verify backend live refresh settings:
+   - `CODEX_DASHBOARD_LIVE_REFRESH_ENABLED=true`
+   - `CODEX_DASHBOARD_LIVE_REFRESH_INTERVAL_SECONDS=10` (or expected value)
+2. Confirm WebSocket endpoint responds:
+   - `ws://127.0.0.1:18731/api/events/ws`
+3. Check browser devtools for WebSocket connection state and reconnect loops.
+4. Review backend logs for refresh failures (`refresh_failed`) and error details.
