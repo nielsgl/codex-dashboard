@@ -689,6 +689,18 @@ button:hover {
   color: var(--accent-2);
 }
 
+.pagination {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.search-groups {
+  display: grid;
+  gap: 10px;
+}
+
 @media (max-width: 760px) {
   .dashboard-shell {
     padding: 16px 10px 24px;

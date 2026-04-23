@@ -40,6 +40,7 @@ async function invalidateLiveQueries(
         head === 'project-threads' ||
         head === 'project-worktrees' ||
         head === 'all-threads' ||
+        head === 'search-messages' ||
         head === 'thread-detail' ||
         head.startsWith('series-') ||
         head.startsWith('pricing-')

@@ -90,6 +90,25 @@ export type AllThreadsResponse = {
   items: AllThreadsItem[]
 }
 
+export type SearchMessageItem = {
+  thread_id: string
+  project_id: string
+  project_name: string
+  session_directory: string | null
+  message_timestamp: string
+  role: 'user' | 'assistant' | string
+  snippet: string
+  match_ranges: Array<{ start: number; end: number }>
+  score: number
+}
+
+export type SearchMessagesResponse = {
+  total: number
+  limit: number
+  offset: number
+  items: SearchMessageItem[]
+}
+
 export type ThreadTimelineItem = {
   date: string
   tokens_total: number

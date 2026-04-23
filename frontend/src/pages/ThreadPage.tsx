@@ -71,6 +71,7 @@ export function ThreadPage() {
         <h1>Thread Detail</h1>
         <div className="topbar-actions">
           <SilentThreadsToggle compact />
+          <Link to="/search">Search</Link>
           <Link to={'/projects/' + query.data.thread.project_id}>Back to {query.data.thread.project_name ?? query.data.thread.project_id}</Link>
         </div>
       </header>

@@ -5,6 +5,7 @@ import type {
   PaginatedProjectsResponse,
   PaginatedThreadItemsResponse,
   PricingCostDiagnostics,
+  SearchMessagesResponse,
   PricingSnapshot,
   PricingSnapshotDetail,
   ProjectWorktreeSeries,
@@ -61,6 +62,19 @@ export const api = {
     offset?: number
     include_silent?: boolean
   }) => get<AllThreadsResponse>(`/api/threads?${toQuery(params)}`),
+  searchMessages: (params: {
+    q: string
+    project?: string
+    project_name?: string
+    role?: 'user' | 'assistant'
+    from?: string
+    to?: string
+    include_silent?: boolean
+    min_score?: number
+    sort?: 'score' | 'timestamp'
+    limit?: number
+    offset?: number
+  }) => get<SearchMessagesResponse>(`/api/search/messages?${toQuery(params)}`),
   projectWorktrees: (projectId: string, params?: { from?: string; to?: string; include_silent?: boolean }) =>
     get<ProjectWorktreeSeries>(`/api/projects/${projectId}/worktrees?${toQuery(params ?? {})}`),
   threadDetail: (threadId: string, params?: { include_silent?: boolean; include_unredacted?: boolean }) =>

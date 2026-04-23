@@ -210,6 +210,7 @@ export function AllThreadsPage() {
         <h1>All Threads</h1>
         <div className="topbar-actions">
           <SilentThreadsToggle compact />
+          <Link to="/search">Search</Link>
           <Link to="/">Back to overview</Link>
         </div>
       </header>

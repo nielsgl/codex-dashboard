@@ -153,6 +153,7 @@ export function ProjectPage() {
         <h1>Project Drilldown</h1>
         <div className="topbar-actions">
           <SilentThreadsToggle compact />
+          <Link to="/search">Search</Link>
           <Link to="/">Back to overview</Link>
         </div>
       </header>
