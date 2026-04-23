@@ -1,17 +1,27 @@
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from codex_dashboard_backend.config import settings
 from codex_dashboard_backend.main import app
 
 
-def _client(monkeypatch):
+def _client(monkeypatch, tmp_path: Path):
+    app_data_dir = tmp_path / "app-data"
+    codex_home = tmp_path / "codex-home"
+    app_data_dir.mkdir(parents=True, exist_ok=True)
+    codex_home.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(settings, "duckdb_path", app_data_dir / "analytics.duckdb", raising=False)
+    monkeypatch.setattr(settings, "app_data_dir", app_data_dir, raising=False)
+    monkeypatch.setattr(settings, "codex_home", codex_home, raising=False)
     monkeypatch.setattr(settings, "live_refresh_enabled", False, raising=False)
     monkeypatch.setattr(settings, "scheduler_enabled", False, raising=False)
     return TestClient(app)
 
 
-def test_threads_endpoint_returns_paginated_payload_shape(monkeypatch):
-    with _client(monkeypatch) as client:
+def test_threads_endpoint_returns_paginated_payload_shape(monkeypatch, tmp_path: Path):
+    with _client(monkeypatch, tmp_path) as client:
         response = client.get('/api/threads?limit=25&offset=0&sort=updated&direction=desc')
     assert response.status_code == 200
 
@@ -34,8 +44,8 @@ def test_threads_endpoint_returns_paginated_payload_shape(monkeypatch):
         assert 'cost_usd' in row
 
 
-def test_threads_endpoint_accepts_server_side_filters(monkeypatch):
-    with _client(monkeypatch) as client:
+def test_threads_endpoint_accepts_server_side_filters(monkeypatch, tmp_path: Path):
+    with _client(monkeypatch, tmp_path) as client:
         response = client.get(
             '/api/threads?from=2026-01-01&to=2026-12-31&min_tokens=1&min_turns=1&sort=tokens&direction=asc&include_silent=false'
         )
@@ -44,8 +54,8 @@ def test_threads_endpoint_accepts_server_side_filters(monkeypatch):
     assert isinstance(data['items'], list)
 
 
-def test_threads_endpoint_filters_by_project_name_case_insensitive(monkeypatch):
-    with _client(monkeypatch) as client:
+def test_threads_endpoint_filters_by_project_name_case_insensitive(monkeypatch, tmp_path: Path):
+    with _client(monkeypatch, tmp_path) as client:
         base = client.get('/api/threads?limit=1&offset=0')
     assert base.status_code == 200
     items = base.json()['items']
@@ -61,8 +71,8 @@ def test_threads_endpoint_filters_by_project_name_case_insensitive(monkeypatch):
         assert row['project_name'].lower() == project_name.lower()
 
 
-def test_threads_endpoint_project_name_filter_spans_matching_project_ids(monkeypatch):
-    with _client(monkeypatch) as client:
+def test_threads_endpoint_project_name_filter_spans_matching_project_ids(monkeypatch, tmp_path: Path):
+    with _client(monkeypatch, tmp_path) as client:
         project_groups = client.get('/api/projects').json()['items']
     if not project_groups:
         return
@@ -86,8 +96,8 @@ def test_threads_endpoint_project_name_filter_spans_matching_project_ids(monkeyp
     assert ids.issubset(expected_ids)
 
 
-def test_threads_endpoint_rejects_project_and_project_name_together(monkeypatch):
-    with _client(monkeypatch) as client:
+def test_threads_endpoint_rejects_project_and_project_name_together(monkeypatch, tmp_path: Path):
+    with _client(monkeypatch, tmp_path) as client:
         rows = client.get('/api/threads?limit=1&offset=0').json()['items']
     if not rows:
         return
@@ -98,8 +108,8 @@ def test_threads_endpoint_rejects_project_and_project_name_together(monkeypatch)
     assert "either 'project' or 'project_name'" in response.json()['detail']
 
 
-def test_thread_detail_unredacted_denied_by_default(monkeypatch):
-    with _client(monkeypatch) as client:
+def test_thread_detail_unredacted_denied_by_default(monkeypatch, tmp_path: Path):
+    with _client(monkeypatch, tmp_path) as client:
         rows = client.get('/api/threads?limit=1&offset=0').json()['items']
     if not rows:
         return
