@@ -123,6 +123,7 @@ curl -X POST http://127.0.0.1:18731/api/refresh
 ```
 
 Then reload the frontend to see populated KPIs/charts.
+Use `http://127.0.0.1:5173/search` for message-level conversation search (fuzzy + stemmed).
 
 ## Development Commands
 

@@ -42,6 +42,7 @@ npm run preview
 - `/api/projects` returns paginated envelope: `total`, `limit`, `offset`, `items`.
 - `/api/projects/{project_id}/threads` returns paginated envelope.
 - `/api/threads` supports either `project` (`project_id`) or `project_name` (mutually exclusive).
+- `/api/search/messages` provides case-insensitive fuzzy/stemmed message-level search used by the `/search` page.
 - `/api/events/ws` emits refresh lifecycle events (`refresh_started`, `refresh_completed`, `refresh_failed`); frontend auto-invalidates query caches on successful completion.
 
 See full API references in:

@@ -42,6 +42,7 @@ Endpoint references:
 - `GET /api/projects/{project_id}/worktrees`
 - `GET /api/threads` (supports `project` or `project_name`, not both)
 - `GET /api/threads/{thread_id}`
+- `GET /api/search/messages` (case-insensitive fuzzy/stemmed conversation search)
 - `GET /api/diagnostics/workflow/stalled-threads` (triage-focused diagnostics)
 - `GET /api/models/mix`
 - `GET /api/pricing/snapshots`
