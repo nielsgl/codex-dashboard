@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 from datetime import UTC, date, datetime
 from typing import Literal
@@ -12,7 +11,10 @@ from starlette.websockets import WebSocketDisconnect
 from ..db import ensure_db, get_connection
 from ..config import settings
 from ..ingest.local import (
+    TOKEN_RE,
+    normalize_search_text,
     read_latest_session_cwd_map,
+    stem_search_text,
     read_thread_chat_turn_breakdown,
     read_thread_token_usage_from_rollout,
     read_thread_transcript_redacted,
@@ -32,6 +34,88 @@ def _is_local_request(request: Request) -> bool:
     if request.client is None:
         return False
     return request.client.host in {"127.0.0.1", "::1", "localhost"}
+
+
+def _trigram_set(value: str) -> set[str]:
+    padded = f"  {value}  "
+    if len(padded) < 3:
+        return {padded}
+    return {padded[i : i + 3] for i in range(len(padded) - 2)}
+
+
+def _trigram_similarity(a: str, b: str) -> float:
+    if not a or not b:
+        return 0.0
+    ga = _trigram_set(a)
+    gb = _trigram_set(b)
+    denom = len(ga | gb)
+    if denom == 0:
+        return 0.0
+    return len(ga & gb) / denom
+
+
+def _fuzzy_score(
+    query_tokens: list[str],
+    query_stems: set[str],
+    text_normalized: str,
+    text_stemmed: str,
+) -> float:
+    if not text_normalized:
+        return 0.0
+
+    stem_tokens = {token for token in text_stemmed.split() if token}
+    stem_overlap = (
+        len(query_stems & stem_tokens) / len(query_stems) if query_stems else 0.0
+    )
+
+    text_tokens = TOKEN_RE.findall(text_normalized)[:800]
+    token_similarity = 0.0
+    if query_tokens and text_tokens:
+        best_scores: list[float] = []
+        for q_token in query_tokens:
+            best = 0.0
+            for token in text_tokens:
+                sim = _trigram_similarity(q_token, token)
+                if sim > best:
+                    best = sim
+                    if best >= 1.0:
+                        break
+            best_scores.append(best)
+        token_similarity = sum(best_scores) / len(best_scores)
+
+    return (0.65 * stem_overlap) + (0.35 * token_similarity)
+
+
+def _build_snippet_and_ranges(text: str, query_tokens: list[str], max_len: int = 220) -> tuple[str, list[dict[str, int]]]:
+    source = text or ""
+    lowered = source.lower()
+    position = -1
+    for token in query_tokens:
+        if not token:
+            continue
+        idx = lowered.find(token)
+        if idx >= 0 and (position < 0 or idx < position):
+            position = idx
+
+    if position < 0:
+        start = 0
+    else:
+        start = max(0, position - 80)
+    end = min(len(source), start + max_len)
+    snippet = source[start:end]
+    snippet_lower = snippet.lower()
+
+    ranges: list[dict[str, int]] = []
+    for token in query_tokens:
+        if len(token) < 2:
+            continue
+        for match in re.finditer(re.escape(token), snippet_lower):
+            ranges.append({"start": int(match.start()), "end": int(match.end())})
+
+    if len(snippet) < len(source) and end < len(source):
+        snippet = snippet.rstrip() + " ..."
+
+    return snippet, ranges[:16]
 
 
 @router.get("/health")
@@ -829,6 +913,138 @@ def threads(
         for r in rows
     ]
     return payload
+
+
+@router.get("/search/messages")
+def search_messages(
+    q: str = Query(..., min_length=2),
+    project: Optional[str] = None,
+    project_name: Optional[str] = None,
+    role: Optional[Literal["user", "assistant"]] = None,
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+    include_silent: bool = Query(True, alias="include_silent"),
+    min_score: float = Query(0.2, ge=0.0, le=1.0),
+    sort: Literal["score", "timestamp"] = "score",
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+) -> dict:
+    ensure_db()
+
+    if project and project_name:
+        raise HTTPException(status_code=400, detail="Use either 'project' or 'project_name', not both")
+
+    query_normalized = normalize_search_text(q or "")
+    if len(query_normalized) < 2:
+        raise HTTPException(status_code=400, detail="Query must contain at least 2 searchable characters")
+    query_tokens = TOKEN_RE.findall(query_normalized)
+    query_stems = {token for token in stem_search_text(query_normalized).split() if token}
+    if not query_tokens:
+        raise HTTPException(status_code=400, detail="Query must contain alphanumeric text")
+
+    filters = ["1=1"]
+    params: list = []
+    if project:
+        filters.append("m.project_id = ?")
+        params.append(project)
+    if project_name:
+        filters.append("LOWER(m.project_name) = LOWER(?)")
+        params.append(project_name)
+    if role:
+        filters.append("m.role = ?")
+        params.append(role)
+    if from_date:
+        filters.append("CAST(m.message_timestamp AS DATE) >= ?")
+        params.append(from_date)
+    if to_date:
+        filters.append("CAST(m.message_timestamp AS DATE) <= ?")
+        params.append(to_date)
+
+    max_scan = min(max((offset + limit) * 40, 2000), 20000)
+    cte = ""
+    join_sql = ""
+    if not include_silent:
+        cte = """
+            WITH active_threads AS (
+              SELECT thread_id
+              FROM fact_thread_usage_daily
+              GROUP BY thread_id
+              HAVING SUM(COALESCE(message_events, 0)) > 0
+                 OR SUM(COALESCE(chat_turn_events, 0)) > 0
+            )
+        """
+        join_sql = "JOIN active_threads a ON a.thread_id = m.thread_id"
+
+    with get_connection() as con:
+        rows = con.execute(
+            f"""
+            {cte}
+            SELECT
+              m.thread_id,
+              m.project_id,
+              m.project_name,
+              m.session_directory,
+              m.message_timestamp,
+              m.role,
+              m.text_unredacted,
+              m.text_normalized,
+              m.text_stemmed
+            FROM fact_thread_messages m
+            {join_sql}
+            WHERE {' AND '.join(filters)}
+            ORDER BY m.message_timestamp DESC, m.thread_id ASC
+            LIMIT ?
+            """,
+            [*params, max_scan],
+        ).fetchall()
+
+    scored: list[dict] = []
+    for row in rows:
+        score = _fuzzy_score(query_tokens, query_stems, row[7] or "", row[8] or "")
+        if score < min_score:
+            continue
+        snippet, ranges = _build_snippet_and_ranges(row[6] or "", query_tokens)
+        scored.append(
+            {
+                "thread_id": row[0],
+                "project_id": row[1],
+                "project_name": row[2],
+                "session_directory": row[3],
+                "message_timestamp": str(row[4]),
+                "role": row[5],
+                "snippet": snippet,
+                "match_ranges": ranges,
+                "score": round(float(score), 6),
+            }
+        )
+
+    if sort == "timestamp":
+        scored.sort(
+            key=lambda item: (
+                item["message_timestamp"],
+                item["score"],
+                item["thread_id"],
+            ),
+            reverse=True,
+        )
+    else:
+        scored.sort(
+            key=lambda item: (
+                item["score"],
+                item["message_timestamp"],
+                item["thread_id"],
+            ),
+            reverse=True,
+        )
+
+    total = len(scored)
+    paged = scored[offset : offset + limit]
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "items": paged,
+    }
 
 
 @router.get("/projects/{project_id}/worktrees")

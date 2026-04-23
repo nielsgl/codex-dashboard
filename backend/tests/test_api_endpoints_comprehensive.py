@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import io
-from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -84,6 +83,25 @@ def _seed_data() -> None:
             """
             INSERT INTO system_runs(run_id, started_at, completed_at, status, detail)
             VALUES ('run-seeded', '2026-04-14 09:00:00', '2026-04-14 09:01:00', 'success', '')
+            """
+        )
+        con.execute(
+            """
+            INSERT INTO fact_thread_messages(
+              message_id, thread_id, project_id, project_name, session_directory, message_timestamp, role,
+              text_unredacted, text_normalized, text_stemmed
+            )
+            VALUES
+              ('m-root-1', 't-root', 'proj-root', 'symphony', '/Users/<user>/code/symphony', '2026-04-11 10:55:00', 'assistant',
+               'We are implementing workflows for this project.', 'we are implementing workflows for this project', 'we are implement workflow for thi project'),
+              ('m-root-2', 't-root', 'proj-root', 'symphony', '/Users/<user>/code/symphony', '2026-04-11 10:56:00', 'user',
+               'Please implement workflow diagnostics', 'please implement workflow diagnostics', 'please implement workflow diagnostic'),
+              ('m-wt-1', 't-wt', 'proj-wt', 'symphony', '/Users/<user>/.codex/worktrees/feature-123/symphony', '2026-04-12 11:56:00', 'assistant',
+               'Can we improve this worker flow?', 'can we improve this worker flow', 'can we improve thi worker flow'),
+              ('m-other-1', 't-other', 'proj-other', 'atlas', '/Users/<user>/code/atlas', '2026-04-13 11:56:00', 'assistant',
+               'Atlas deployment completed successfully.', 'atlas deployment completed successfully', 'atla deployment complet successful'),
+              ('m-silent-1', 't-silent', 'proj-root', 'symphony', '/Users/<user>/code/symphony', '2026-04-14 11:56:00', 'assistant',
+               'Silent thread workflow trace.', 'silent thread workflow trace', 'silent thread workflow trace')
             """
         )
 
@@ -306,6 +324,48 @@ def test_threads_and_thread_detail_contract_and_conflicts(tmp_path: Path, monkey
         assert filtered_out.status_code == 404
         missing = client.get("/api/threads/does-not-exist")
         assert missing.status_code == 404
+
+
+def test_search_messages_endpoint_fuzzy_filters_and_conflicts(tmp_path: Path, monkeypatch):
+    _configure_env(tmp_path, monkeypatch, seed=True)
+    with _new_client() as client:
+        basic = client.get("/api/search/messages?q=workflow&limit=20&offset=0")
+        assert basic.status_code == 200
+        _assert_paginated(basic.json())
+        assert len(basic.json()["items"]) >= 1
+        assert all("score" in row for row in basic.json()["items"])
+        assert all("snippet" in row for row in basic.json()["items"])
+
+        stemmed = client.get("/api/search/messages?q=implements&limit=20")
+        assert stemmed.status_code == 200
+        assert any(row["thread_id"] == "t-root" for row in stemmed.json()["items"])
+
+        fuzzy = client.get("/api/search/messages?q=wrkflow&limit=20")
+        assert fuzzy.status_code == 200
+        assert any(row["thread_id"] in {"t-root", "t-wt"} for row in fuzzy.json()["items"])
+
+        role_filtered = client.get("/api/search/messages?q=workflow&role=user&limit=20")
+        assert role_filtered.status_code == 200
+        assert all(row["role"] == "user" for row in role_filtered.json()["items"])
+
+        by_project_name = client.get("/api/search/messages?q=workflow&project_name=SYMPHONY")
+        assert by_project_name.status_code == 200
+        assert all(row["project_name"].lower() == "symphony" for row in by_project_name.json()["items"])
+
+        include_silent_false = client.get("/api/search/messages?q=silent&include_silent=false")
+        assert include_silent_false.status_code == 200
+        assert include_silent_false.json()["total"] == 0
+
+        paged = client.get("/api/search/messages?q=workflow&limit=1&offset=1")
+        assert paged.status_code == 200
+        assert paged.json()["limit"] == 1
+        assert paged.json()["offset"] == 1
+
+        conflict = client.get("/api/search/messages?q=workflow&project=proj-root&project_name=symphony")
+        assert conflict.status_code == 400
+
+        too_short = client.get("/api/search/messages?q=a")
+        assert too_short.status_code in {400, 422}
 
 
 def test_project_worktrees_contract(tmp_path: Path, monkeypatch):
