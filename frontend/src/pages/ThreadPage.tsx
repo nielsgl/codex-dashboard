@@ -78,6 +78,7 @@ export function ThreadPage() {
       <section className="panel metadata-grid">
         <div><span>Thread ID</span><strong>{query.data.thread.thread_id}</strong></div>
         <div><span>Project</span><strong>{query.data.thread.project_name ?? query.data.thread.project_id}</strong></div>
+        <div><span>Session Directory</span><strong>{query.data.thread.session_directory ?? '-'}</strong></div>
         <div><span>Model</span><strong>{query.data.thread.model ?? '-'}</strong></div>
         <div><span>Provider</span><strong>{query.data.thread.model_provider ?? '-'}</strong></div>
         <div><span>Reasoning</span><strong>{query.data.thread.reasoning_effort ?? '-'}</strong></div>

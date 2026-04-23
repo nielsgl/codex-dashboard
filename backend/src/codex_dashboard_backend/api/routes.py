@@ -903,7 +903,7 @@ def thread_detail(
     with get_connection() as con:
         meta = con.execute(
             """
-            SELECT t.thread_id, t.project_id, p.project_name, t.title_redacted, t.source, t.model_provider, t.model, t.reasoning_effort,
+            SELECT t.thread_id, t.project_id, p.project_name, p.cwd_normalized, t.title_redacted, t.source, t.model_provider, t.model, t.reasoning_effort,
                    t.created_at, t.updated_at, t.archived, t.cli_version
             FROM dim_thread t
             LEFT JOIN dim_project p ON p.project_id = t.project_id
@@ -940,15 +940,16 @@ def thread_detail(
             "thread_id": meta[0],
             "project_id": meta[1],
             "project_name": meta[2],
-            "title_redacted": meta[3],
-            "source": meta[4],
-            "model_provider": meta[5],
-            "model": meta[6],
-            "reasoning_effort": meta[7],
-            "created_at": str(meta[8]),
-            "updated_at": str(meta[9]),
-            "archived": bool(meta[10]),
-            "cli_version": meta[11],
+            "session_directory": meta[3],
+            "title_redacted": meta[4],
+            "source": meta[5],
+            "model_provider": meta[6],
+            "model": meta[7],
+            "reasoning_effort": meta[8],
+            "created_at": str(meta[9]),
+            "updated_at": str(meta[10]),
+            "archived": bool(meta[11]),
+            "cli_version": meta[12],
             "token_usage": token_usage,
             "chat_turn_breakdown": chat_turn_breakdown,
             "transcript": transcript,

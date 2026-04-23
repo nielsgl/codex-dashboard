@@ -107,6 +107,7 @@ export type ThreadDetail = {
     thread_id: string
     project_id: string
     project_name: string | null
+    session_directory: string | null
     title_redacted: string
     source: string | null
     model_provider: string | null

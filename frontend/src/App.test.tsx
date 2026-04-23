@@ -12,7 +12,7 @@ const mockedApi = vi.hoisted(() => ({
   refresh: vi.fn(async () => ({ run_id: 'r1', status: 'success' })),
   projectThreads: vi.fn(async () => ({ items: [] })),
   allThreads: vi.fn(async () => ({ total: 0, limit: 25, offset: 0, items: [] })),
-  threadDetail: vi.fn(async () => ({ thread: { project_id: 'p1', project_name: 'p1' }, timeline: [] })),
+  threadDetail: vi.fn(async () => ({ thread: { thread_id: 't1', project_id: 'p1', project_name: 'p1', session_directory: null }, timeline: [] })),
 }))
 
 vi.mock('./api', () => ({
