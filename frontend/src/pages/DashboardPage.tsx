@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { LineChart } from '../components/LineChart'
 import { MetricCard } from '../components/MetricCard'
+import { invalidateDashboardQueries } from '../liveRefresh'
 import { SilentThreadsToggle } from '../components/SilentThreadsToggle'
 import { formatNumber, formatUsd } from '../lib/format'
 import { useSilentThreads } from '../state/silentThreads'
@@ -41,12 +42,7 @@ export function DashboardPage() {
     setRefreshing(true)
     try {
       await api.refresh()
-      await queryClient.invalidateQueries({ queryKey: ['kpis'] })
-      await queryClient.invalidateQueries({ queryKey: ['series-tokens'] })
-      await queryClient.invalidateQueries({ queryKey: ['series-cost'] })
-      await queryClient.invalidateQueries({ queryKey: ['projects'] })
-      await queryClient.invalidateQueries({ queryKey: ['project-threads'] })
-      await queryClient.invalidateQueries({ queryKey: ['thread-detail'] })
+      await invalidateDashboardQueries(queryClient)
     } finally {
       setRefreshing(false)
     }

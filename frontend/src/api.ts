@@ -12,7 +12,7 @@ import type {
   TimeseriesPoint,
 } from './types'
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:18731'
+export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:18731'
 
 function toQuery(params: Record<string, string | number | boolean | undefined>) {
   const sp = new URLSearchParams()
@@ -37,7 +37,7 @@ async function post<T>(path: string, body?: BodyInit): Promise<T> {
 
 export const api = {
   health: () => get<{ status: string; schema_tables: number }>('/api/health'),
-  refresh: () => post<{ run_id: string; status: string }>('/api/refresh'),
+  refresh: () => post<{ run_id: string | null; status: 'success' | 'skipped' }>('/api/refresh'),
   kpis: (params: { from?: string; to?: string; project?: string; include_silent?: boolean }) =>
     get<Kpis>(`/api/kpis?${toQuery(params)}`),
   timeseries: (params: { metric: string; grain: string; from?: string; to?: string; project?: string; include_silent?: boolean }) =>

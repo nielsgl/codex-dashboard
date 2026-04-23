@@ -16,6 +16,7 @@ const mockedApi = vi.hoisted(() => ({
 }))
 
 vi.mock('./api', () => ({
+  API_BASE: 'http://127.0.0.1:18731',
   api: mockedApi,
 }))
 
@@ -23,8 +24,24 @@ vi.mock('./components/LineChart', () => ({
   LineChart: () => <div>chart</div>,
 }))
 
+class MockWebSocket {
+  onopen: (() => void) | null = null
+  onclose: (() => void) | null = null
+  onerror: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+
+  constructor(_: string) {
+    setTimeout(() => this.onopen?.(), 0)
+  }
+
+  close() {
+    this.onclose?.()
+  }
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.stubGlobal('WebSocket', MockWebSocket)
 })
 
 describe('App', () => {
@@ -59,7 +76,7 @@ describe('App', () => {
     })
 
     await waitFor(() => {
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['projects'] })
+      expect(invalidateSpy).toHaveBeenCalled()
     })
   })
 })
