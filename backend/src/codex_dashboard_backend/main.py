@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .api.routes import router
 from .config import settings
 from .db import ensure_db
+from .services.live_refresh import LiveRefreshCoordinator, RefreshEventBroadcaster
 from .services.pipeline import pipeline_service
 
 
@@ -17,9 +18,19 @@ scheduler: BackgroundScheduler | None = None
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(app: FastAPI):
     global scheduler
     ensure_db()
+
+    app.state.live_refresh = LiveRefreshCoordinator(
+        pipeline_service,
+        RefreshEventBroadcaster(),
+        enabled=settings.live_refresh_enabled,
+        interval_seconds=settings.live_refresh_interval_seconds,
+        startup_delay_seconds=settings.live_refresh_startup_delay_seconds,
+    )
+    live_refresh: LiveRefreshCoordinator = app.state.live_refresh
+    await live_refresh.start()
 
     if settings.scheduler_enabled:
         scheduler = BackgroundScheduler(timezone="Europe/Amsterdam")
@@ -27,6 +38,8 @@ async def lifespan(_: FastAPI):
         scheduler.start()
 
     yield
+
+    await live_refresh.stop()
 
     if scheduler is not None:
         scheduler.shutdown(wait=False)

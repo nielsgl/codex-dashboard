@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     unredacted_viewing_enabled: bool = False
     scheduler_enabled: bool = True
     scheduler_cron: str = "0 * * * *"  # hourly
+    live_refresh_enabled: bool = True
+    live_refresh_interval_seconds: int = 10
+    live_refresh_startup_delay_seconds: int = 10
     api_host: str = "127.0.0.1"
     api_port: int = 18731
 

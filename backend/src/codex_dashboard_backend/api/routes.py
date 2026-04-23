@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Literal
 from typing import Optional
 
-from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, WebSocket
+from starlette.websockets import WebSocketDisconnect
 
 from ..db import ensure_db, get_connection
 from ..config import settings
 from ..ingest.local import read_thread_chat_turn_breakdown, read_thread_token_usage_from_rollout, read_thread_transcript_redacted
+from ..services.live_refresh import LiveRefreshCoordinator
 from ..services.pipeline import pipeline_service
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
@@ -49,10 +51,47 @@ def health() -> dict:
     }
 
 
+def _live_refresh(request: Request) -> LiveRefreshCoordinator | None:
+    return getattr(request.app.state, "live_refresh", None)
+
+
 @router.post("/refresh")
-def refresh() -> dict:
-    run_id = pipeline_service.run_refresh()
-    return {"run_id": run_id, "status": "success"}
+async def refresh(request: Request) -> dict:
+    coordinator = _live_refresh(request)
+    if coordinator is None:
+        run_id = pipeline_service.run_refresh()
+        return {"run_id": run_id, "status": "success"}
+
+    result = await coordinator.trigger_refresh(source="manual")
+    return {"run_id": result.run_id, "status": result.status}
+
+
+@router.websocket("/events/ws")
+async def events_ws(websocket: WebSocket):
+    coordinator = getattr(websocket.app.state, "live_refresh", None)
+    if coordinator is None:
+        await websocket.close(code=1011)
+        return
+
+    await coordinator.broadcaster.connect(websocket)
+    await websocket.send_json(
+        {
+            "event_type": "refresh_status",
+            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+            "run_id": None,
+            "status": "connected",
+            "source": "ws",
+            "changes": None,
+            "last_refresh_at": coordinator.last_refresh_at,
+        }
+    )
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await coordinator.broadcaster.disconnect(websocket)
 
 
 @router.get("/kpis")
