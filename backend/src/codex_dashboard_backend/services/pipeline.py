@@ -4,14 +4,13 @@ import csv
 import io
 import json
 import uuid
-from dataclasses import asdict
 from datetime import date, datetime, timezone
 from typing import Any
 
 from duckdb import DuckDBPyConnection
 
 from ..db import ensure_db, get_connection
-from ..ingest.local import ThreadRow, load_local_snapshot
+from ..ingest.local import ThreadMessageRow, ThreadRow, load_local_snapshot
 from ..ingest.pricing import fetch_pricing_snapshot
 
 
@@ -177,6 +176,41 @@ def _upsert_threads(con: DuckDBPyConnection, threads: list[ThreadRow]) -> None:
                 t.updated_at,
                 t.archived,
                 t.cli_version,
+            ],
+        )
+
+
+def _upsert_thread_messages(con: DuckDBPyConnection, messages: list[ThreadMessageRow]) -> None:
+    for message in messages:
+        con.execute(
+            """
+            INSERT INTO fact_thread_messages(
+              message_id, thread_id, project_id, project_name, session_directory, message_timestamp, role,
+              text_unredacted, text_normalized, text_stemmed
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(message_id) DO UPDATE SET
+              thread_id=excluded.thread_id,
+              project_id=excluded.project_id,
+              project_name=excluded.project_name,
+              session_directory=excluded.session_directory,
+              message_timestamp=excluded.message_timestamp,
+              role=excluded.role,
+              text_unredacted=excluded.text_unredacted,
+              text_normalized=excluded.text_normalized,
+              text_stemmed=excluded.text_stemmed
+            """,
+            [
+                message.message_id,
+                message.thread_id,
+                message.project_id,
+                message.project_name,
+                message.session_directory,
+                message.message_timestamp,
+                message.role,
+                message.text_unredacted,
+                message.text_normalized,
+                message.text_stemmed,
             ],
         )
 
@@ -466,6 +500,7 @@ class PipelineService:
             with get_connection() as con:
                 _upsert_pricing(con, snapshot_id, captured_at, raw_hash, prices, source_status)
                 _upsert_threads(con, local["threads"])
+                _upsert_thread_messages(con, local.get("messages") or [])
                 _build_usage_and_cost(
                     con,
                     local["threads"],

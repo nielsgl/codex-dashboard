@@ -3,9 +3,15 @@ from datetime import datetime, timezone
 import duckdb
 
 from codex_dashboard_backend.db import SCHEMA_SQL
-from codex_dashboard_backend.ingest.local import ThreadRow
+from codex_dashboard_backend.ingest.local import ThreadMessageRow, ThreadRow
 from codex_dashboard_backend.ingest.pricing import ModelPrice
-from codex_dashboard_backend.services.pipeline import _build_usage_and_cost, _select_pricing_snapshot_for_date, _upsert_pricing, _upsert_threads
+from codex_dashboard_backend.services.pipeline import (
+    _build_usage_and_cost,
+    _select_pricing_snapshot_for_date,
+    _upsert_pricing,
+    _upsert_thread_messages,
+    _upsert_threads,
+)
 
 
 def _thread_row(*, thread_id: str, model: str | None, title: str, updated_at: datetime) -> ThreadRow:
@@ -177,6 +183,33 @@ def test_upsert_pricing_sets_effective_window_on_actual_rate_change(tmp_path):
     assert str(rows[1][2]) == '2026-04-03'
     assert str(rows[2][1]) == '2026-04-03'
     assert rows[2][2] is None
+
+
+def test_upsert_thread_messages_is_idempotent_by_message_id(tmp_path):
+    db_path = tmp_path / 'analytics.duckdb'
+    con = duckdb.connect(str(db_path))
+    con.execute(SCHEMA_SQL)
+
+    row = ThreadMessageRow(
+        message_id='msg-1',
+        thread_id='thread-1',
+        project_id='proj-1',
+        project_name='symphony',
+        session_directory='/Users/<user>/code/symphony',
+        message_timestamp=datetime(2026, 4, 10, 12, 0, tzinfo=timezone.utc),
+        role='assistant',
+        text_unredacted='Implementing workflow search',
+        text_normalized='implementing workflow search',
+        text_stemmed='implement workflow search',
+    )
+
+    _upsert_thread_messages(con, [row])
+    _upsert_thread_messages(con, [row])
+
+    count = con.execute('SELECT COUNT(*) FROM fact_thread_messages WHERE message_id = ?', ['msg-1']).fetchone()[0]
+    con.close()
+
+    assert count == 1
 
 
 def test_select_pricing_snapshot_for_date_prefers_live_over_fallback(tmp_path):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -32,6 +33,20 @@ class ThreadRow:
     archived: bool
     cli_version: str | None
     tokens_used: float
+
+
+@dataclass
+class ThreadMessageRow:
+    message_id: str
+    thread_id: str
+    project_id: str
+    project_name: str
+    session_directory: str
+    message_timestamp: datetime
+    role: str
+    text_unredacted: str
+    text_normalized: str
+    text_stemmed: str
 
 
 def _epoch_to_dt(epoch: int | None) -> datetime:
@@ -547,6 +562,139 @@ def _extract_message_text(payload: dict) -> str:
     return merged
 
 
+TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+def normalize_search_text(text: str) -> str:
+    lowered = text.lower()
+    normalized = re.sub(r"[^a-z0-9]+", " ", lowered)
+    return re.sub(r"\s+", " ", normalized).strip()
+
+
+def stem_token(token: str) -> str:
+    value = token.lower()
+    if len(value) <= 3:
+        return value
+    if value.endswith("ies") and len(value) > 4:
+        return value[:-3] + "y"
+    for suffix in ("ing", "edly", "ed", "es", "s"):
+        if value.endswith(suffix) and len(value) > len(suffix) + 2:
+            value = value[: -len(suffix)]
+            break
+    return value
+
+
+def stem_search_text(text: str) -> str:
+    return " ".join(stem_token(token) for token in TOKEN_RE.findall(normalize_search_text(text)))
+
+
+def _message_id(thread_id: str, ts: datetime, role: str, text: str) -> str:
+    digest = hashlib.sha256(
+        f"{thread_id}|{ts.isoformat()}|{role}|{text}".encode("utf-8")
+    ).hexdigest()
+    return digest[:32]
+
+
+def read_rollout_messages(
+    codex_home: Path,
+    threads: Iterable[ThreadRow],
+    max_age_days: int = 3650,
+) -> list[ThreadMessageRow]:
+    sessions_root = codex_home / "sessions"
+    if not sessions_root.exists():
+        return []
+
+    thread_map = {thread.thread_id: thread for thread in threads}
+    cutoff = datetime.now(timezone.utc).date() - timedelta(days=max_age_days)
+    rows: list[ThreadMessageRow] = []
+
+    for rollout_path in sorted(sessions_root.rglob("*.jsonl"), reverse=True):
+        day = _session_day(rollout_path, sessions_root)
+        if day and day < cutoff:
+            continue
+
+        file_thread_id = _thread_id_from_rollout_path(rollout_path)
+        file_session_directory = ""
+
+        try:
+            with rollout_path.open("r", encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+
+                    if obj.get("type") == "session_meta":
+                        payload = (
+                            obj.get("payload")
+                            if isinstance(obj.get("payload"), dict)
+                            else None
+                        )
+                        candidate = payload.get("id") if payload else None
+                        if isinstance(candidate, str):
+                            file_thread_id = candidate
+                        cwd_candidate = payload.get("cwd") if payload else None
+                        if isinstance(cwd_candidate, str) and cwd_candidate.strip():
+                            file_session_directory = cwd_candidate.strip()
+                        continue
+
+                    if obj.get("type") != "response_item":
+                        continue
+                    if not file_thread_id:
+                        continue
+
+                    payload = (
+                        obj.get("payload")
+                        if isinstance(obj.get("payload"), dict)
+                        else None
+                    )
+                    if not payload or payload.get("type") != "message":
+                        continue
+
+                    role = payload.get("role")
+                    if role not in {"user", "assistant"}:
+                        continue
+
+                    text_unredacted = _extract_message_text(payload)
+                    if not text_unredacted:
+                        continue
+
+                    ts = _parse_dt(obj.get("timestamp"))
+                    thread_meta = thread_map.get(file_thread_id)
+
+                    session_directory = file_session_directory or (
+                        thread_meta.cwd_normalized if thread_meta else "<unknown>"
+                    )
+                    if thread_meta:
+                        project_id = thread_meta.project_id
+                        project_name = thread_meta.project_name
+                    else:
+                        normalized = normalize_cwd(session_directory)
+                        project_id = project_id_from_cwd(normalized)
+                        project_name = project_name_from_cwd(normalized)
+
+                    rows.append(
+                        ThreadMessageRow(
+                            message_id=_message_id(file_thread_id, ts, role, text_unredacted),
+                            thread_id=file_thread_id,
+                            project_id=project_id,
+                            project_name=project_name,
+                            session_directory=session_directory,
+                            message_timestamp=ts,
+                            role=role,
+                            text_unredacted=text_unredacted,
+                            text_normalized=normalize_search_text(text_unredacted),
+                            text_stemmed=stem_search_text(text_unredacted),
+                        )
+                    )
+        except OSError:
+            continue
+
+    return rows
+
+
 def read_thread_transcript_redacted(
     codex_home: Path,
     thread_id: str,
@@ -980,6 +1128,7 @@ def load_local_snapshot() -> dict:
     token_usage_daily_by_thread = read_rollout_token_usage_daily(
         codex_home, thread_ids=thread_ids
     )
+    messages = read_rollout_messages(codex_home, threads)
     chat_turns_daily = read_rollout_chat_turns_daily(codex_home, thread_ids)
     log_daily = _read_logs_daily(logs_db)
     has_logs_source = _has_logs_source(logs_db)
@@ -990,6 +1139,7 @@ def load_local_snapshot() -> dict:
         "token_usage_by_thread": token_usage_by_thread,
         "token_usage_daily_by_thread": token_usage_daily_by_thread,
         "chat_turns_daily": chat_turns_daily,
+        "messages": messages,
         "log_daily": log_daily,
         "has_logs_source": has_logs_source,
         "prompt_chars_daily": prompt_chars_daily,
