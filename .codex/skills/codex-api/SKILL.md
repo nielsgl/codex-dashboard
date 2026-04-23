@@ -44,6 +44,7 @@ Default is http://127.0.0.1:18731/api.
 - Live refresh stream: GET /events/ws (WebSocket)
 - Latest global threads: GET /threads (defaults sort=updated, direction=desc)
 - Latest threads for named project: GET /threads?project_name=<name>
+- Conversation search: GET /search/messages?q=<text>
 - Project groups/worktrees: GET /projects and GET /projects/{project_id}/worktrees
 - Workflow diagnostics: GET /diagnostics/workflow/stalled-threads
 - Thread detail: GET /threads/{thread_id}
@@ -56,6 +57,7 @@ Default is http://127.0.0.1:18731/api.
 - include_unredacted=true may return 403 unless local and enabled by backend config.
 - Never assume unredacted access is available.
 - If unredacted request fails, retry with redacted defaults and report the guardrail behavior.
+- `/search/messages` indexes local unredacted conversation text for diagnostics-oriented search.
 
 ## Scripts
 - scripts/api_client.sh: generic API caller with error handling and optional pretty JSON output.
@@ -69,6 +71,7 @@ Default is http://127.0.0.1:18731/api.
 - scripts/workflow_diagnostics.sh: detect stalled/question-loop thread patterns.
 - scripts/thread_detail.sh: fetch one thread detail.
 - scripts/pricing_diagnostics.sh: query pricing diagnostics.
+- scripts/search_messages.sh: fuzzy message-level conversation search.
 
 ## Usage Examples
 Health check:
@@ -111,6 +114,12 @@ KPI window:
 
 ```bash
 scripts/kpis.sh --from 2026-04-01 --to 2026-04-14 --include-silent true
+```
+
+Conversation search:
+
+```bash
+scripts/search_messages.sh --query workflow --project-name symphony --limit 25 --offset 0 --sort score
 ```
 
 ## Output Expectations

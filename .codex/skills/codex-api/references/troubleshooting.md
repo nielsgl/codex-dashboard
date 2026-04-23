@@ -59,6 +59,7 @@ Action:
 3. For `/threads` and `/diagnostics/workflow/stalled-threads`, do not send both:
    - `project`
    - `project_name`
+4. For `/search/messages`, use the same mutual-exclusion rule (`project` XOR `project_name`).
 
 ## Script-level failures
 Symptoms:
@@ -68,6 +69,16 @@ Action:
 1. Run script without args to inspect usage where supported.
 2. Pass endpoint query fields through supported flags only.
 3. Fall back to scripts/api_client.sh for custom calls.
+
+## Conversation search specifics
+Symptoms:
+- Query returns no results when obvious near-matches exist.
+
+Action:
+1. Keep query length >= 2 characters.
+2. Lower `--min-score` (for example `0.15`) to include weaker fuzzy matches.
+3. Confirm filters (`--role`, date range, project/worktree) are not over-constraining.
+4. Search uses local unredacted message text; verify data has been ingested with `scripts/refresh.sh`.
 
 ## No live updates in UI
 Symptoms:

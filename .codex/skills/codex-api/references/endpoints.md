@@ -31,7 +31,7 @@ Base URL default:
   - Params: from, to, sort (cost|tokens|updated), include_silent, limit, offset
   - Notes:
     - Returns paginated envelope: total, limit, offset, items
-    - Items include `session_directory` (normalized project/workspace path).
+    - Items include `session_directory` (latest known session/workspace path).
 - GET /projects/{project_id}/worktrees
   - Params: from, to, include_silent
 
@@ -50,12 +50,29 @@ Base URL default:
   - Notes:
     - Default sort=updated and direction=desc.
     - `project` and `project_name` are mutually exclusive; sending both returns 400.
-    - Items include `session_directory` (normalized project/workspace path).
+    - Items include `session_directory` (latest known session/workspace path).
 - GET /threads/{thread_id}
   - Params: include_silent, include_unredacted
   - Notes:
     - Transcript is redacted by default.
     - include_unredacted may return 403 if backend guardrails are not satisfied.
+
+## Conversation Search
+- GET /search/messages
+  - Params:
+    - q (required, min length 2)
+    - project
+    - project_name
+    - role (user|assistant)
+    - from, to
+    - include_silent
+    - min_score (0..1)
+    - sort (score|timestamp)
+    - limit (1-500), offset (>=0)
+  - Notes:
+    - `project` and `project_name` are mutually exclusive; sending both returns 400.
+    - Search is case-insensitive, stem-aware, and typo-tolerant via trigram-style scoring.
+    - Returns message-level hits with `snippet`, `match_ranges`, and `score`.
 
 ## Workflow Diagnostics
 - GET /diagnostics/workflow/stalled-threads

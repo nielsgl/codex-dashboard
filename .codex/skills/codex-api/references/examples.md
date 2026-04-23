@@ -60,6 +60,18 @@ scripts/project_worktrees.sh PROJECT_ID --from 2026-04-01 --to 2026-04-14 --incl
 scripts/workflow_diagnostics.sh --project-name symphony --limit 20 --offset 0 --include-silent false
 ```
 
+## Conversation search by project name (fuzzy, stemmed)
+
+```bash
+scripts/search_messages.sh --query workflow --project-name symphony --limit 25 --offset 0 --sort score
+```
+
+## Conversation search by project ID and role
+
+```bash
+scripts/search_messages.sh --query implement --project PROJECT_ID --role assistant --min-score 0.2 --sort timestamp
+```
+
 ## Thread details by id
 
 ```bash
