@@ -123,6 +123,7 @@ def _configure_env(tmp_path: Path, monkeypatch, seed: bool):
     monkeypatch.setattr(settings, "app_data_dir", app_data_dir, raising=False)
     monkeypatch.setattr(settings, "codex_home", codex_home, raising=False)
     monkeypatch.setattr(settings, "scheduler_enabled", False, raising=False)
+    monkeypatch.setattr(settings, "live_refresh_enabled", False, raising=False)
     monkeypatch.setattr(settings, "unredacted_viewing_enabled", False, raising=False)
 
     monkeypatch.setattr(routes_module.pipeline_service, "run_refresh", lambda: "run-refresh-1")
@@ -210,6 +211,26 @@ def test_health_refresh_kpis_timeseries_models_mix_endpoints(tmp_path: Path, mon
 
         mix_filtered = client.get("/api/models/mix?project=proj-root&from=2026-04-10&to=2026-04-14")
         assert mix_filtered.status_code == 200
+
+
+def test_events_websocket_receives_refresh_lifecycle(tmp_path: Path, monkeypatch):
+    _configure_env(tmp_path, monkeypatch, seed=True)
+    with _new_client() as client:
+        with client.websocket_connect("/api/events/ws") as websocket:
+            first = websocket.receive_json()
+            assert first["event_type"] == "refresh_status"
+            assert first["status"] == "connected"
+
+            refresh = client.post("/api/refresh")
+            assert refresh.status_code == 200
+
+            started = websocket.receive_json()
+            completed = websocket.receive_json()
+
+            assert started["event_type"] == "refresh_started"
+            assert completed["event_type"] == "refresh_completed"
+            assert completed["status"] == "success"
+            assert completed["run_id"] == "run-refresh-1"
 
 
 def test_projects_and_project_threads_paginated_contract(tmp_path: Path, monkeypatch):
