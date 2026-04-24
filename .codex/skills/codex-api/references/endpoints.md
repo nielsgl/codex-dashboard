@@ -72,6 +72,8 @@ Base URL default:
   - Notes:
     - `project` and `project_name` are mutually exclusive; sending both returns 400.
     - Search is case-insensitive, stem-aware, and typo-tolerant via trigram-style scoring.
+    - Search prefilter scans the full filtered corpus (not only recent messages).
+    - `limit`/`offset` control page slicing only; they do not reduce global recall.
     - Returns message-level hits with `snippet`, `match_ranges`, and `score`.
 
 ## Workflow Diagnostics

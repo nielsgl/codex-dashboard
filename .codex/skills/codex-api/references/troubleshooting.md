@@ -79,6 +79,7 @@ Action:
 2. Lower `--min-score` (for example `0.15`) to include weaker fuzzy matches.
 3. Confirm filters (`--role`, date range, project/worktree) are not over-constraining.
 4. Search uses local unredacted message text; verify data has been ingested with `scripts/refresh.sh`.
+5. `--limit` affects page size only; use pagination for more rows, not wider recall.
 
 ## No live updates in UI
 Symptoms:
