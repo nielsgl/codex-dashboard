@@ -28,6 +28,8 @@ TOOL_SIGNAL_RE = re.compile(
     re.IGNORECASE,
 )
 APPLY_PATCH_SIGNAL_RE = re.compile(r"\bapply_patch\b|\*\*\* Begin Patch", re.IGNORECASE)
+SEARCH_PREFILTER_CAP = 100_000
+SEARCH_FUZZY_FALLBACK_CAP = 20_000
 
 
 def _is_local_request(request: Request) -> bool:
@@ -960,7 +962,18 @@ def search_messages(
         filters.append("CAST(m.message_timestamp AS DATE) <= ?")
         params.append(to_date)
 
-    max_scan = min(max((offset + limit) * 40, 2000), 20000)
+    lexical_filters = []
+    lexical_params: list[str] = []
+    for token in query_tokens:
+        lexical_filters.append("m.text_normalized LIKE ?")
+        lexical_params.append(f"%{token}%")
+    for stem in sorted(query_stems):
+        lexical_filters.append("m.text_stemmed LIKE ?")
+        lexical_params.append(f"%{stem}%")
+    if not lexical_filters:
+        raise HTTPException(status_code=400, detail="Query must contain alphanumeric text")
+
+    lexical_expr = "(" + " OR ".join(lexical_filters) + ")"
     cte = ""
     join_sql = ""
     if not include_silent:
@@ -976,27 +989,65 @@ def search_messages(
         join_sql = "JOIN active_threads a ON a.thread_id = m.thread_id"
 
     with get_connection() as con:
-        rows = con.execute(
-            f"""
-            {cte}
-            SELECT
-              m.thread_id,
-              m.project_id,
-              m.project_name,
-              m.session_directory,
-              m.message_timestamp,
-              m.role,
-              m.text_unredacted,
-              m.text_normalized,
-              m.text_stemmed
-            FROM fact_thread_messages m
-            {join_sql}
-            WHERE {' AND '.join(filters)}
-            ORDER BY m.message_timestamp DESC, m.thread_id ASC
-            LIMIT ?
-            """,
-            [*params, max_scan],
-        ).fetchall()
+        prefilter_total = int(
+            con.execute(
+                f"""
+                {cte}
+                SELECT COUNT(*)
+                FROM fact_thread_messages m
+                {join_sql}
+                WHERE {' AND '.join(filters)} AND {lexical_expr}
+                """,
+                [*params, *lexical_params],
+            ).fetchone()[0]
+            or 0
+        )
+
+        if prefilter_total > 0:
+            rows = con.execute(
+                f"""
+                {cte}
+                SELECT
+                  m.thread_id,
+                  m.project_id,
+                  m.project_name,
+                  m.session_directory,
+                  m.message_timestamp,
+                  m.role,
+                  m.text_unredacted,
+                  m.text_normalized,
+                  m.text_stemmed
+                FROM fact_thread_messages m
+                {join_sql}
+                WHERE {' AND '.join(filters)} AND {lexical_expr}
+                ORDER BY m.message_timestamp DESC, m.thread_id ASC
+                LIMIT ?
+                """,
+                [*params, *lexical_params, SEARCH_PREFILTER_CAP],
+            ).fetchall()
+        else:
+            # Fallback for typo-only queries that have no direct lexical anchor.
+            rows = con.execute(
+                f"""
+                {cte}
+                SELECT
+                  m.thread_id,
+                  m.project_id,
+                  m.project_name,
+                  m.session_directory,
+                  m.message_timestamp,
+                  m.role,
+                  m.text_unredacted,
+                  m.text_normalized,
+                  m.text_stemmed
+                FROM fact_thread_messages m
+                {join_sql}
+                WHERE {' AND '.join(filters)}
+                ORDER BY m.message_timestamp DESC, m.thread_id ASC
+                LIMIT ?
+                """,
+                [*params, SEARCH_FUZZY_FALLBACK_CAP],
+            ).fetchall()
 
     scored: list[dict] = []
     for row in rows:
@@ -1037,7 +1088,23 @@ def search_messages(
             reverse=True,
         )
 
-    total = len(scored)
+    post_score_total = len(scored)
+    print(
+        "search_messages stats:",
+        {
+            "query": query_normalized,
+            "prefilter_total": prefilter_total,
+            "prefilter_scanned": len(rows),
+            "fallback_scan_used": prefilter_total == 0,
+            "post_score_total": post_score_total,
+            "returned_count": len(scored[offset : offset + limit]),
+            "limit": limit,
+            "offset": offset,
+            "sort": sort,
+            "min_score": min_score,
+        },
+    )
+    total = post_score_total
     paged = scored[offset : offset + limit]
     return {
         "total": total,

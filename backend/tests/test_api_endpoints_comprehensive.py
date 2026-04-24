@@ -368,6 +368,58 @@ def test_search_messages_endpoint_fuzzy_filters_and_conflicts(tmp_path: Path, mo
         assert too_short.status_code in {400, 422}
 
 
+def test_search_messages_recall_not_limited_by_page_size(tmp_path: Path, monkeypatch):
+    _configure_env(tmp_path, monkeypatch, seed=True)
+    with get_connection() as con:
+        # Add many newer lexical matches so sparse terms must still be found regardless of limit.
+        for index in range(0, 2600):
+            con.execute(
+                """
+                INSERT INTO fact_thread_messages(
+                  message_id, thread_id, project_id, project_name, session_directory, message_timestamp, role,
+                  text_unredacted, text_normalized, text_stemmed
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    f"m-bulk-{index}",
+                    "t-root",
+                    "proj-root",
+                    "symphony",
+                    "/Users/<user>/code/symphony",
+                    f"2026-04-15 10:{index % 60:02d}:{index % 60:02d}",
+                    "assistant",
+                    f"workflow bulk message {index}",
+                    f"workflow bulk message {index}",
+                    f"workflow bulk message {index}",
+                ],
+            )
+        con.execute(
+            """
+            INSERT INTO fact_thread_messages(
+              message_id, thread_id, project_id, project_name, session_directory, message_timestamp, role,
+              text_unredacted, text_normalized, text_stemmed
+            )
+            VALUES
+              ('m-old-elicit', 't-other', 'proj-other', 'atlas', '/Users/<user>/code/atlas',
+               '2026-03-01 12:00:00', 'assistant',
+               'legacy note about elicit scoring',
+               'legacy note about elicit scoring',
+               'legacy note about elicit scoring')
+            """
+        )
+
+    with _new_client() as client:
+        small = client.get("/api/search/messages?q=elicit&limit=50&offset=0")
+        assert small.status_code == 200
+        assert small.json()["total"] >= 1
+
+        large = client.get("/api/search/messages?q=elicit&limit=500&offset=0")
+        assert large.status_code == 200
+        assert large.json()["total"] == small.json()["total"]
+        assert any(row["thread_id"] == "t-other" for row in large.json()["items"])
+
+
 def test_project_worktrees_contract(tmp_path: Path, monkeypatch):
     _configure_env(tmp_path, monkeypatch, seed=True)
     with _new_client() as client:
