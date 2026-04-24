@@ -100,4 +100,24 @@ describe('SearchPage', () => {
       expect(mockedApi.searchMessages).toHaveBeenCalledWith(expect.objectContaining({ role: 'user' }))
     })
   })
+
+  it('shows min-score hint when no matches and threshold is high', async () => {
+    mockedApi.searchMessages.mockResolvedValueOnce({
+      total: 0,
+      limit: 50,
+      offset: 0,
+      items: [],
+    })
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/search?q=elicit&min_score=0.8']}>
+          <SearchPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText('No matches found for this query/filter set.')).toBeInTheDocument()
+    expect(await screen.findByText(/Try lowering Min Score/i)).toBeInTheDocument()
+  })
 })

@@ -187,7 +187,12 @@ export function SearchPage() {
         {searchQuery.isError ? <p className="state">Search request failed.</p> : null}
 
         {!searchQuery.isLoading && !searchQuery.isError && q.trim().length >= 2 && pageItems.length === 0 ? (
-          <p className="state">No matches found for this query/filter set.</p>
+          <>
+            <p className="state">No matches found for this query/filter set.</p>
+            {(minScore ?? 0) >= 0.5 ? (
+              <p className="state">Try lowering Min Score (for example to 0.2) to include weaker fuzzy matches.</p>
+            ) : null}
+          </>
         ) : null}
 
         {pageItems.length > 0 ? (
