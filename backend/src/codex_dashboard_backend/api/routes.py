@@ -72,20 +72,32 @@ def _fuzzy_score(
 
     text_tokens = TOKEN_RE.findall(text_normalized)[:800]
     token_similarity = 0.0
+    prefix_similarity = 0.0
     if query_tokens and text_tokens:
         best_scores: list[float] = []
+        prefix_scores: list[float] = []
         for q_token in query_tokens:
             best = 0.0
+            prefix_best = 0.0
             for token in text_tokens:
                 sim = _trigram_similarity(q_token, token)
                 if sim > best:
                     best = sim
                     if best >= 1.0:
                         break
+                if token.startswith(q_token) or q_token.startswith(token):
+                    # Reward strong prefix/partial matches (e.g. elicitat -> elicitation).
+                    prefix_len = min(len(q_token), len(token))
+                    norm = max(len(q_token), len(token), 1)
+                    prefix_best = max(prefix_best, prefix_len / norm)
             best_scores.append(best)
+            prefix_scores.append(prefix_best)
         token_similarity = sum(best_scores) / len(best_scores)
+        prefix_similarity = sum(prefix_scores) / len(prefix_scores)
 
-    return (0.65 * stem_overlap) + (0.35 * token_similarity)
+    weighted = (0.55 * stem_overlap) + (0.25 * token_similarity) + (0.20 * prefix_similarity)
+    typo_only_fallback = (0.50 * token_similarity) + (0.20 * prefix_similarity)
+    return max(weighted, typo_only_fallback)
 
 
 def _build_snippet_and_ranges(text: str, query_tokens: list[str], max_len: int = 220) -> tuple[str, list[dict[str, int]]]:
