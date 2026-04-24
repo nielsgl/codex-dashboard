@@ -96,6 +96,8 @@ def _seed_data() -> None:
                'We are implementing workflows for this project.', 'we are implementing workflows for this project', 'we are implement workflow for thi project'),
               ('m-root-2', 't-root', 'proj-root', 'symphony', '/Users/<user>/code/symphony', '2026-04-11 10:56:00', 'user',
                'Please implement workflow diagnostics', 'please implement workflow diagnostics', 'please implement workflow diagnostic'),
+              ('m-root-3', 't-root', 'proj-root', 'symphony', '/Users/<user>/code/symphony', '2026-04-11 10:57:00', 'assistant',
+               'Add elicitation handling for workflow policies.', 'add elicitation handling for workflow policies', 'add elicitation handl for workflow policy'),
               ('m-wt-1', 't-wt', 'proj-wt', 'symphony', '/Users/<user>/.codex/worktrees/feature-123/symphony', '2026-04-12 11:56:00', 'assistant',
                'Can we improve this worker flow?', 'can we improve this worker flow', 'can we improve thi worker flow'),
               ('m-other-1', 't-other', 'proj-other', 'atlas', '/Users/<user>/code/atlas', '2026-04-13 11:56:00', 'assistant',
@@ -339,6 +341,10 @@ def test_search_messages_endpoint_fuzzy_filters_and_conflicts(tmp_path: Path, mo
         stemmed = client.get("/api/search/messages?q=implements&limit=20")
         assert stemmed.status_code == 200
         assert any(row["thread_id"] == "t-root" for row in stemmed.json()["items"])
+
+        prefix_partial = client.get("/api/search/messages?q=elicitat&limit=20")
+        assert prefix_partial.status_code == 200
+        assert any(row["thread_id"] in {"t-root", "t-wt", "t-silent"} for row in prefix_partial.json()["items"])
 
         fuzzy = client.get("/api/search/messages?q=wrkflow&limit=20")
         assert fuzzy.status_code == 200
